@@ -5,6 +5,33 @@ All notable changes to Privacy Filter Local will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Restore the real data into an edited anonymised document.** Anonymising a
+  file now also offers a restoration key (`.clave.json`): which original text
+  each placeholder replaced. After working on the anonymised copy (editing it
+  in Word, or asking an AI for changes using the Markdown version), the new
+  «Restaurar» tab takes the edited .docx/.md/.txt and its key and puts the
+  names, IDs and addresses back wherever the placeholders remain, including
+  placeholders added in new text. Placeholders split across Word runs, inside
+  tables and headers, or escaped by Markdown tools are handled. The key holds
+  the personal data, so it stays on the user's machine and the app says so.
+- **Several files, drag and drop, and .zip.** Files and Markdown tabs accept
+  files dragged onto them, several at once, and .zip archives, whose supported
+  documents are processed one by one. The Markdown tab offers all results as
+  one .zip with a .md per document.
+- **OCR in the Markdown tab.** Scanned PDFs used to convert to an empty file,
+  because markitdown never OCRs. PDFs with pages lacking a text layer, and
+  images (PNG, JPG, TIFF, BMP), now go through the app's OCR; results read
+  that way are marked, since they come out as plain text.
+
+### Fixed
+- **Anonymised scans no longer grow several times over.** Covering text on a
+  JPEG scan rewrote the page image losslessly, so a 1 MB scan could come out
+  at 8 MB. Edited images are re-encoded as JPEG (quality 80, configurable with
+  `PF_PDF_JPEG_QUALITY`); black-and-white scans are untouched.
+
 ## [2.10.1] - 2026-11-13
 
 ### Changed

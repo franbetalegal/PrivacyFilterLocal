@@ -636,3 +636,34 @@ p.small {
   background: rgba(255, 107, 107, 0.12);
   border-color: var(--error);
 }
+
+/* --- Drop zone (drag & drop or click to choose files) --- */
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 12px;
+  margin: 8px 0;
+  border: 2px dashed var(--border);
+  border-radius: 8px;
+  text-align: center;
+  cursor: pointer;
+}
+.dropzone.over {
+  border-color: var(--primary);
+  background: var(--panel-2);
+}
+.dropzone.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

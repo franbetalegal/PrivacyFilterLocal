@@ -31,6 +31,12 @@ const RENDERERS: Record<string, Renderer> = {
     'No se pudo verificar el documento anonimizado: procede de un escaneado y la copia resultante no tiene capa de texto, así que no es posible comprobar automáticamente si algún dato sobrevive dentro de la imagen. Revíselo manualmente antes de compartirlo.',
   tokenizer_decode_mismatch: () =>
     'El texto de entrada no coincide exactamente con la reconstrucción interna del modelo, así que las posiciones detectadas provienen del texto reconstruido. Revise el resultado con especial atención.',
+  restore_unknown_placeholders: (p) => {
+    const list = Array.isArray(p.placeholders) ? p.placeholders.join(', ') : '';
+    return Number(p.count ?? 0) === 1
+      ? `El documento contiene 1 marcador que no está en la clave y se ha dejado tal cual: ${list}. ¿Es la clave de otro documento?`
+      : `El documento contiene ${p.count} marcadores que no están en la clave y se han dejado tal cual: ${list}. ¿Es la clave de otro documento?`;
+  },
 
   // --- errors ---
   unsupported_file_type: (p) => `Tipo de archivo no admitido: ${p.ext}.`,
@@ -44,7 +50,12 @@ const RENDERERS: Record<string, Renderer> = {
   markdown_unsupported_format: (p) =>
     `MarkItDown no admite este formato: ${p.ext}.`,
   markdown_no_text: () =>
-    'MarkItDown no pudo extraer texto de este archivo.',
+    'No se pudo extraer texto de este archivo, ni siquiera con OCR.',
+  restore_unsupported_format: (p) =>
+    `Solo se pueden restaurar documentos Word (.docx), Markdown (.md) o texto (.txt); se recibió ${p.ext}. Si trabajó sobre un PDF, use la versión .md o .docx.`,
+  restore_invalid_key: () =>
+    'El archivo de clave no es válido. Use el archivo .clave.json que se descargó junto al documento anonimizado.',
+  restore_unreadable: (p) => `No se pudo leer el documento ${p.ext} para restaurarlo.`,
   term_not_found: () => 'Término no encontrado.',
   term_empty: () => 'El término no puede estar vacío.',
   invalid_regex: (p) => `Expresión regular no válida: ${p.error}`,

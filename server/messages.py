@@ -33,6 +33,11 @@ VERIFICATION_UNAVAILABLE_SCANNED = "verification_unavailable_scanned"
 #: span offsets come from the decoded token text rather than the original.
 TOKENIZER_DECODE_MISMATCH = "tokenizer_decode_mismatch"
 
+#: The restored document contains placeholders the key does not know (from
+#: another document's key, or typed by hand), and they were left as they are.
+#: params: ``count``, ``placeholders`` (the tokens, e.g. ``[NOMBRE_7]``)
+RESTORE_UNKNOWN_PLACEHOLDERS = "restore_unknown_placeholders"
+
 
 # --- errors ---------------------------------------------------------------
 
@@ -53,6 +58,12 @@ FILE_NOT_FOUND_OR_EXPIRED = "file_not_found_or_expired"
 #: params: ``ext``
 MARKDOWN_UNSUPPORTED_FORMAT = "markdown_unsupported_format"
 MARKDOWN_NO_TEXT = "markdown_no_text"
+
+#: params: ``ext``
+RESTORE_UNSUPPORTED_FORMAT = "restore_unsupported_format"
+RESTORE_INVALID_KEY = "restore_invalid_key"
+#: params: ``ext``
+RESTORE_UNREADABLE = "restore_unreadable"
 
 TERM_NOT_FOUND = "term_not_found"
 TERM_EMPTY = "term_empty"

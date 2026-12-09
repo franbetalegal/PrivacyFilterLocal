@@ -363,6 +363,9 @@ export interface MarkdownOnlyResult {
   download_name: string;
   elapsed: number;
   char_count: number;
+  /** True when the text came from OCR (scanned PDF or image): plain text,
+   *  without the headings and tables of a digital document. */
+  used_ocr?: boolean;
 }
 
 /** Convert a document to Markdown without running PII detection. The output
@@ -376,6 +379,33 @@ export async function convertToMarkdown(
   form.append("file", file);
   return jsonOrThrow(
     await apiFetch("/api/markdown", { method: "POST", body: form, signal }),
+  );
+}
+
+// --- Restoring real data into an edited anonymised document ---------------
+
+export interface RestoreResult {
+  download_token: string;
+  download_name: string;
+  /** Placeholders put back, counting repeats. */
+  replaced: number;
+  placeholders_restored: number;
+  placeholders_in_key: number;
+  /** Placeholders in the key that the document no longer contains. */
+  placeholders_not_found: string[];
+  warnings?: MessageRef[];
+}
+
+export async function restoreDocument(
+  file: File,
+  key: File,
+  signal?: AbortSignal,
+): Promise<RestoreResult> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("key", key);
+  return jsonOrThrow(
+    await apiFetch("/api/restore", { method: "POST", body: form, signal }),
   );
 }
 

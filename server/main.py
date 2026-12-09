@@ -29,7 +29,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from server.routes import core, dataset, diagnostics, dictionary, markdown, updates
+from server.routes import (
+    core, dataset, diagnostics, dictionary, markdown, restore, updates,
+)
 
 
 def _ensure_std_streams() -> None:
@@ -140,7 +142,8 @@ async def _unhandled_exception_handler(request: Request, exc: Exception):
     )
 
 
-for _router_module in (core, markdown, dictionary, dataset, updates, diagnostics):
+for _router_module in (core, markdown, restore, dictionary, dataset, updates,
+                       diagnostics):
     app.include_router(_router_module.router)
 
 

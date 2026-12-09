@@ -10,11 +10,16 @@ import {
   type StageTimings,
 } from "../api";
 import SpanList from "../components/SpanList";
+import DropZone from "../components/DropZone";
+import { downloadRestoreKey, RESTORE_KEY_HINT } from "../restoreKey";
 import ModeSelector from "../components/ModeSelector";
 import Processing from "../components/Processing";
 import { renderMessages } from '../messages';
 
-const ACCEPT = ".txt,.md,.csv,.json,.log,.py,.js,.xml,.html,.pdf,.docx";
+const ACCEPT = [
+  ".txt", ".md", ".csv", ".json", ".log", ".py", ".js", ".xml", ".html",
+  ".pdf", ".docx",
+];
 const FIRST_RUN_HINT =
   "La primera ejecución carga el modelo y puede tardar unos 30 s. Después es rápida.";
 const DOC_EXTS = new Set([".pdf", ".docx"]);
@@ -102,11 +107,11 @@ export default function FilesTab() {
     updateJob(0, { selection: single.selection.map(() => checked) });
   }
 
-  function onFilesChosen(files: FileList | null) {
+  function onFilesChosen(files: File[]) {
     setGlobalError(null);
     setCaptureMsg(null);
     stopQueueRef.current = false;
-    setJobs(files ? Array.from(files).map(newJob) : []);
+    setJobs(files.map(newJob));
   }
 
   async function runDetection(index: number): Promise<boolean> {
@@ -238,19 +243,28 @@ export default function FilesTab() {
   return (
     <div className="tab-content">
       <p className="muted">
-        Suba uno o varios archivos de texto, PDF o DOCX. Con un archivo puede
-        revisar las entidades detectadas y editarlas antes de la copia final.
-        Con varios archivos, la anonimización se ejecuta en cola sin revisión
-        intermedia y podrá descargar cada resultado según termine.
+        Suba uno o varios archivos de texto, PDF o DOCX, o un .zip que los
+        contenga. Con un archivo puede revisar las entidades detectadas y
+        editarlas antes de la copia final. Con varios archivos, la
+        anonimización se ejecuta en cola sin revisión intermedia y podrá
+        descargar cada resultado según termine.
       </p>
 
-      <input
-        type="file"
+      <DropZone
         accept={ACCEPT}
         multiple
+        allowZip
         disabled={busy}
-        onChange={(e) => onFilesChosen(e.target.files)}
+        label="Documentos a anonimizar"
+        onFiles={onFilesChosen}
       />
+      {jobs.length > 0 && (
+        <p className="muted small">
+          {jobs.length === 1
+            ? `Seleccionado: ${jobs[0].file.name}`
+            : `${jobs.length} archivos seleccionados.`}
+        </p>
+      )}
 
       <ModeSelector value={mode} onChange={setMode} disabled={busy} />
 
@@ -394,6 +408,18 @@ function QueueTable({ jobs }: { jobs: Job[] }) {
                       </a>
                     </>
                   )}
+                  {j.status === "done" && j.spans.length > 0 && (
+                    <>
+                      {" "}
+                      <button
+                        className="btn small"
+                        onClick={() => downloadRestoreKey(j.spans, j.file.name)}
+                        title={RESTORE_KEY_HINT}
+                      >
+                        🔑 Clave
+                      </button>
+                    </>
+                  )}
                 </td>
               </tr>
               {j.status === "done" && j.spans.length > 0 && (
@@ -417,7 +443,7 @@ function QueueTable({ jobs }: { jobs: Job[] }) {
       <p className="muted small">
         Cada descarga es de un solo uso: si necesita el archivo más de una
         vez, guárdelo la primera. Reprocesar la cola vuelve a generar los
-        enlaces.
+        enlaces. {RESTORE_KEY_HINT}
       </p>
     </div>
   );
@@ -539,7 +565,19 @@ function SingleResult(p: SingleResultProps) {
               ⬇ Descargar .md {job.markdownName ? `(${job.markdownName})` : ""}
             </a>
           )}
+          {job.spans.length > 0 && (
+            <button
+              className="btn"
+              onClick={() => downloadRestoreKey(job.spans, job.file.name)}
+              title={RESTORE_KEY_HINT}
+            >
+              🔑 Descargar clave de restauración
+            </button>
+          )}
         </p>
+      )}
+      {job.downloadToken && job.spans.length > 0 && (
+        <p className="muted small">{RESTORE_KEY_HINT}</p>
       )}
     </div>
   );

@@ -4,6 +4,7 @@ import TextTab from "./tabs/TextTab";
 import FilesTab from "./tabs/FilesTab";
 import DictionaryTab from "./tabs/DictionaryTab";
 import MarkdownTab from "./tabs/MarkdownTab";
+import RestoreTab from "./tabs/RestoreTab";
 import EvaluationTab from "./tabs/EvaluationTab";
 import InfoTab from "./tabs/InfoTab";
 import UpdateBanner from "./components/UpdateBanner";
@@ -14,6 +15,7 @@ type TabKey =
   | "text"
   | "files"
   | "markdown"
+  | "restore"
   | "dictionary"
   | "evaluation"
   | "info";
@@ -22,6 +24,7 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "text", label: "Texto" },
   { key: "files", label: "Archivos" },
   { key: "markdown", label: "Markdown" },
+  { key: "restore", label: "Restaurar" },
   { key: "dictionary", label: "Diccionario" },
   { key: "evaluation", label: "Evaluación" },
   { key: "info", label: "Información" },
@@ -194,6 +197,7 @@ export default function App() {
               {t.key === "text" && <TextTab />}
               {t.key === "files" && <FilesTab />}
               {t.key === "markdown" && <MarkdownTab />}
+              {t.key === "restore" && <RestoreTab />}
               {t.key === "dictionary" && <DictionaryTab />}
               {t.key === "evaluation" && <EvaluationTab />}
               {t.key === "info" && <InfoTab />}

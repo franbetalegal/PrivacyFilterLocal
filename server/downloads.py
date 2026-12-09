@@ -54,7 +54,7 @@ def sweep_expired() -> None:
 # Prefixes of every temp file this app creates: uploads and re-uploads hold the
 # original document, the rest hold redacted output or page images.
 _TEMP_PREFIXES = ("upload_", "apply_", "md_only_", "markdown_", "markdown_only_",
-                  "tess_")
+                  "tess_", "restore_in_", "restore_out_")
 _STALE_TEMP_SECONDS = 600
 
 
