@@ -10,20 +10,19 @@ from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
-from server import downloads, inference
+from server import downloads, inference, markdown_export
 from server import messages
 
 logger = logging.getLogger("privacy_filter")
 
 router = APIRouter()
 
-# Formats markitdown can convert on its own without going through the redaction
-# pipeline. Wider than DOC_EXTS because there is no OCR fallback to worry about
-# here — if markitdown can read it, we serve it.
+# Formats the Markdown tab converts: what markitdown reads, plus images, which
+# go through OCR (see markdown_export.convert_standalone).
 MARKDOWN_ONLY_EXTS = {
     ".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".xls",
     ".html", ".htm", ".csv", ".json", ".xml", ".txt", ".md",
-}
+} | set(markdown_export.IMAGE_EXTS)
 
 
 @router.post("/api/markdown")
@@ -57,12 +56,12 @@ async def api_convert_to_markdown(
         if await request.is_disconnected():
             return {"cancelled": True}
 
-        # markitdown is CPU-bound and can block for seconds on big files; offload
-        # to the inference thread pool so /api/health stays responsive.
-        from server import markdown_export
+        # markitdown and OCR are CPU-bound and can block for seconds on big
+        # files; offload to the inference thread pool so /api/health stays
+        # responsive.
         t0 = time.time()
-        markdown = await inference.run_blocking(
-            markdown_export.to_markdown, in_path, ext,
+        markdown, used_ocr = await inference.run_blocking(
+            markdown_export.convert_standalone, in_path, ext,
         )
         elapsed = time.time() - t0
         if not markdown or not markdown.strip():
@@ -83,6 +82,7 @@ async def api_convert_to_markdown(
             "download_name": md_name,
             "elapsed": round(elapsed, 3),
             "char_count": len(markdown),
+            "used_ocr": used_ocr,
         }
     finally:
         downloads.safe_unlink(in_path)

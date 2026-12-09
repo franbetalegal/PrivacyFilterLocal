@@ -675,6 +675,7 @@ def redact_by_offsets(input_path: str, output_path: str, detected_spans) -> None
                 for rect in _merge_rects_by_line(rects):
                     annotations[page_idx].append((rect, span.placeholder))
 
+        jpeg_scan = _has_jpeg_images(doc, annotations.keys())
         for page_idx, annots in annotations.items():
             page = doc[page_idx]
             for rect, placeholder in annots:
@@ -695,6 +696,51 @@ def redact_by_offsets(input_path: str, output_path: str, detected_spans) -> None
         # 232-page file). deflate + garbage collection brings that to 7.8 MB
         # (~37x smaller) for ~1.3 s per 24 pages, and makes the leak-check
         # re-read about 10x faster.
+        if jpeg_scan:
+            _recompress_redacted_images(doc)
         doc.save(output_path, deflate=True, garbage=3)
     finally:
         doc.close()
+
+
+_JPEG_FILTERS = frozenset({"/DCTDecode", "/JPXDecode"})
+
+
+def _has_jpeg_images(doc, page_indexes) -> bool:
+    """Whether any of these pages carries a JPEG (or JPEG 2000) image."""
+    for page_idx in page_indexes:
+        for img in doc[page_idx].get_images(full=True):
+            try:
+                if doc.xref_get_key(img[0], "Filter")[1] in _JPEG_FILTERS:
+                    return True
+            except Exception:  # noqa: BLE001 - malformed xref: just skip it
+                continue
+    return False
+
+
+def _recompress_redacted_images(doc) -> None:
+    """Re-encode the images ``apply_redactions`` rewrote back to JPEG.
+
+    Covering text on a scanned page edits the page image's pixels, and MuPDF
+    stores the edited image losslessly (Flate) whatever its original codec.
+    For the usual office scan, a JPEG page, that made the anonymised file
+    several times larger than the original: a 375 KB synthetic 4-page scan
+    came out at 1.2 MB, and users saw 1 MB documents turn into 8 MB ones.
+    Re-encoding the lossless images as JPEG brings it back to ~350 KB.
+
+    Only lossless colour/grey images are touched: images that are still JPEG
+    were not edited and are left alone, and 1-bit (black-and-white) scans stay
+    1-bit, where Flate is already compact and JPEG would blur the text.
+    """
+    quality = int(os.environ.get("PF_PDF_JPEG_QUALITY", "80"))
+    try:
+        doc.rewrite_images(
+            quality=quality,
+            lossy=False,
+            lossless=True,
+            bitonal=False,
+            color=True,
+            gray=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - a bigger file beats no file
+        logger.warning("Could not recompress redacted images: %s", exc)

@@ -124,6 +124,60 @@ def to_markdown(
     return _unescape_placeholders(markdown)
 
 
+# Image formats the standalone conversion OCRs. MuPDF opens all of them, so an
+# image becomes a one-page PDF (several pages for a multi-page TIFF) and goes
+# through the same OCR path, language data and DPI policy as scanned PDFs.
+IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"})
+
+
+def _pdf_needs_ocr(pdf_path: str) -> bool:
+    """Whether any page of the PDF lacks a text layer (i.e. is a scan)."""
+    import fitz
+
+    with fitz.open(pdf_path) as doc:
+        return any(not page.get_text("text").strip() for page in doc)
+
+
+def _ocr_text(pdf_path: str) -> str:
+    """Text of every page: the text layer where there is one, OCR elsewhere."""
+    from server import pdf_ops
+
+    return (pdf_ops.extract_text(pdf_path) or "").strip()
+
+
+def convert_standalone(path: str, ext: str) -> tuple[str, bool]:
+    """Convert an *original* document to Markdown for the Markdown tab.
+
+    Returns ``(markdown, used_ocr)``. markitdown reads text layers but never
+    OCRs, so a scanned PDF used to come back empty and an image was refused.
+    Those now go through the app's own OCR: a PDF with at least one page
+    without a text layer is read page by page (text layer where present, OCR
+    elsewhere), and an image is turned into a PDF and OCRed. That text is
+    plain, without the heading and table structure markitdown recovers from a
+    digital document, which is why the caller is told OCR was used.
+    """
+    ext = ext.lower()
+    if ext in IMAGE_EXTS:
+        import fitz
+
+        with fitz.open(path) as img:
+            pdf_bytes = img.convert_to_pdf()
+        pdf_path = str(Path(path).with_suffix(".ocr.pdf"))
+        try:
+            Path(pdf_path).write_bytes(pdf_bytes)
+            return _ocr_text(pdf_path), True
+        finally:
+            Path(pdf_path).unlink(missing_ok=True)
+    if ext == ".pdf" and _pdf_needs_ocr(path):
+        return _ocr_text(path), True
+
+    stream_info = _stream_info_for(path, ext)
+    with open(path, "rb") as fh:
+        data = fh.read()
+    result = _get_engine().convert_stream(io.BytesIO(data), stream_info=stream_info)
+    return (result.markdown or "").strip(), False
+
+
 def _unescape_placeholders(markdown: str) -> str:
     """Rewrite ``[NOMBRE\\_1]`` back to ``[NOMBRE_1]``.
 

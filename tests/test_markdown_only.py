@@ -53,8 +53,8 @@ def test_txt_roundtrip_returns_download_token(monkeypatch):
     # string it gets back. This still exercises the file plumbing, the token
     # registration and the response shape end-to-end.
     monkeypatch.setattr(
-        markdown_export, "to_markdown",
-        lambda path, ext, **kw: "# Hola\n\nContenido de ejemplo.",
+        markdown_export, "convert_standalone",
+        lambda path, ext: ("# Hola\n\nContenido de ejemplo.", False),
     )
     r = _upload("nota.txt", b"Hola mundo.\n", content_type="text/plain")
     assert r.status_code == 200
@@ -70,7 +70,7 @@ def test_txt_roundtrip_returns_download_token(monkeypatch):
 
 def test_empty_conversion_is_reported_as_422(monkeypatch):
     """Scanned PDFs without a text layer must not produce a blank .md silently."""
-    monkeypatch.setattr(markdown_export, "to_markdown", lambda *a, **kw: "")
+    monkeypatch.setattr(markdown_export, "convert_standalone", lambda *a: ("", True))
     r = _upload("scan.pdf", b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n", content_type="application/pdf")
     assert r.status_code == 422
     assert r.json()["detail"]["code"] == messages.MARKDOWN_NO_TEXT
@@ -78,7 +78,53 @@ def test_empty_conversion_is_reported_as_422(monkeypatch):
 
 def test_accepts_all_supported_extensions(monkeypatch):
     """Sanity check on the extension allow-list; every listed ext must pass."""
-    monkeypatch.setattr(markdown_export, "to_markdown", lambda *a, **kw: "x")
-    for ext in (".pdf", ".docx", ".pptx", ".xlsx", ".html", ".csv", ".md"):
+    monkeypatch.setattr(markdown_export, "convert_standalone", lambda *a: ("x", False))
+    for ext in (".pdf", ".docx", ".pptx", ".xlsx", ".html", ".csv", ".md",
+                ".png", ".jpg", ".tiff"):
         r = _upload(f"file{ext}", b"data")
         assert r.status_code == 200, f"{ext} should be accepted: {r.text}"
+
+
+def test_reports_when_ocr_was_used(monkeypatch):
+    monkeypatch.setattr(markdown_export, "convert_standalone", lambda *a: ("texto", True))
+    r = _upload("escaneo.png", b"data")
+    assert r.status_code == 200
+    assert r.json()["used_ocr"] is True
+
+
+def _scanned_pdf(tmp_path: Path) -> Path:
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    pix = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, 100, 100), False)
+    pix.clear_with(255)
+    page.insert_image(page.rect, pixmap=pix)
+    out = tmp_path / "scan.pdf"
+    doc.save(str(out))
+    doc.close()
+    return out
+
+
+def test_scanned_pdf_goes_through_ocr(monkeypatch, tmp_path):
+    """markitdown never OCRs, so a page without a text layer must not reach it."""
+    calls = []
+    monkeypatch.setattr(markdown_export, "_ocr_text", lambda p: calls.append(p) or "OCR")
+    monkeypatch.setattr(markdown_export, "_get_engine", lambda: pytest.fail("markitdown used"))
+    assert markdown_export.convert_standalone(str(_scanned_pdf(tmp_path)), ".pdf") == ("OCR", True)
+    assert calls
+
+
+def test_image_is_converted_to_pdf_and_ocred(monkeypatch, tmp_path):
+    PIL = pytest.importorskip("PIL.Image")
+    img = tmp_path / "foto.png"
+    PIL.new("L", (200, 100), 255).save(img)
+    seen = []
+
+    def fake_ocr(pdf_path):
+        seen.append(Path(pdf_path).read_bytes()[:5])
+        return "texto"
+
+    monkeypatch.setattr(markdown_export, "_ocr_text", fake_ocr)
+    assert markdown_export.convert_standalone(str(img), ".png") == ("texto", True)
+    assert seen == [b"%PDF-"]
+    assert not list(tmp_path.glob("*.ocr.pdf")), "temporary PDF left behind"

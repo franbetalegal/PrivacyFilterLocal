@@ -700,3 +700,50 @@ def test_a_broken_pool_is_dropped_so_the_next_document_retries_parallel(monkeypa
     assert shutdown_called == [False]
     assert pdf_ops._pdf_pool is None
     assert pdf_ops._pdf_pool_size == 0
+
+
+def _jpeg_page_pdf(tmp_path: Path, filename: str = "scan.pdf") -> Path:
+    """A page shaped like an office scan: a full-page JPEG with a text layer.
+
+    The text layer stands in for OCR, so the test needs no Tesseract, while
+    redacting it still edits the pixels of the JPEG underneath.
+    """
+    import io
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (1654, 2339), (250, 248, 240))
+    draw = ImageDraw.Draw(img)
+    for i in range(40):
+        draw.line([(0, 50 * i), (1654, 50 * i + 300)], fill=(30 + i, 60, 90), width=3)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=70)
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, stream=buf.getvalue())
+    page.insert_text((72, 100), "Nombre: Juan Garcia Perez, DNI 12345678Z",
+                     fontsize=12, fontname="helv")
+    out = tmp_path / filename
+    doc.save(str(out), garbage=3, deflate=True)
+    doc.close()
+    return out
+
+
+def test_redacting_a_jpeg_scan_does_not_inflate_the_file(tmp_path: Path):
+    pdf = _jpeg_page_pdf(tmp_path)
+    text, _ = pdf_ops.extract_with_map(str(pdf))
+    start = text.index("Juan Garcia Perez")
+    out = tmp_path / "out.pdf"
+    pdf_ops.redact_by_offsets(
+        str(pdf), str(out),
+        [_Span(start, start + 17, "Juan Garcia Perez", "[NOMBRE_1]")],
+    )
+    # Without recompression the edited page image is stored losslessly and the
+    # file grows several times over.
+    assert out.stat().st_size < 1.5 * pdf.stat().st_size
+    doc = fitz.open(str(out))
+    try:
+        xref = doc[0].get_images(full=True)[0][0]
+        assert doc.xref_get_key(xref, "Filter")[1] == "/DCTDecode"
+    finally:
+        doc.close()
+    assert "Juan Garcia Perez" not in pdf_ops.extract_text(str(out))
