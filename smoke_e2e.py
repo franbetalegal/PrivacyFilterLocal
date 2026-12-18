@@ -61,7 +61,7 @@ def make_scanned_pdf() -> bytes:
     font = (ImageFont.truetype(str(font_path), 40) if font_path.is_file()
             else ImageFont.load_default())
     doc = fitz.open()
-    for lines in PAGES:
+    for page_no, lines in enumerate(PAGES, 1):
         img = Image.new("L", (1654, 2339), 255)  # A4 at 200 dpi
         draw = ImageDraw.Draw(img)
         y = 200
@@ -72,6 +72,8 @@ def make_scanned_pdf() -> bytes:
         img.save(buf, format="PNG")
         page = doc.new_page(width=595, height=842)
         page.insert_image(page.rect, stream=buf.getvalue())
+        if page_no == 1:
+            page.insert_text((50, 810), "1")  # digital footer over a scan
     data = doc.tobytes()
     doc.close()
     return data
@@ -165,6 +167,7 @@ def main() -> int:
     ap.add_argument("--budget-gb", type=float, default=0.0)
     ap.add_argument("--ready-timeout", type=float, default=2700)
     ap.add_argument("--out", default="e2e-report.json")
+    ap.add_argument("--artifact", default="published")
     args = ap.parse_args()
     base = f"http://127.0.0.1:{args.port}"
     report: dict = {"ok": False}
@@ -229,6 +232,50 @@ def main() -> int:
         dl = requests.get(f"{base}/api/download/{token}", timeout=120)
         if dl.status_code != 200 or not dl.content.startswith(b"%PDF"):
             failures.append(f"pdf: download failed ({dl.status_code})")
+
+    if args.artifact != "published":
+        import fitz
+        from docx import Document
+        import smoke_quality
+
+        if health.get("markdown_available") != (args.artifact == "windows-exe"):
+            failures.append("Incorrect Markdown profile")
+        if health["components"]["ner"]["loaded"] != 2:
+            failures.append("Both name models must load by default")
+        if pdf_result.get("verified") is not False:
+            failures.append("Scan incorrectly marked fully checked")
+        doc = Document()
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = "DNI 12345678Z"
+        stream = io.BytesIO()
+        doc.save(stream)
+        with fitz.open() as pdf:
+            pdf.new_page().insert_text((50, 80), "DNI 12345678Z")
+            digital = pdf.tobytes()
+        for ext, data in [("docx", stream.getvalue()), ("pdf", digital)]:
+            watcher.stage = ext
+            res = requests.post(f"{base}/api/redact-file", timeout=600,
+                                files={"file": (f"example.{ext}", data)},
+                                data={"also_markdown": "true"})
+            res.raise_for_status()
+            output = res.json()
+            report[ext + "_timings"] = output.get("timings")
+            if not output.get("download_token") or not output.get("verified") or output.get("leaked_pii_count"):
+                failures.append(f"Failed digital {ext} redaction")
+            if bool(output.get("markdown_token")) != health.get("markdown_available"):
+                failures.append(f"Wrong Markdown behavior for {ext}")
+        bilingual = (
+            "En Madrid, la Sra. María López comparece ante el Juzgado de Primera Instancia número 12.\n\n"
+            "A Barcelona, la Sra. Anna Puig, resident al carrer Balmes, "
+            "compareix davant el Jutjat en representació d'ACME S.L."
+        )
+        result = smoke_quality.predict(bilingual, "balanced", args.port)
+        if any(name in result["redacted_text"] for name in ("María López", "Anna Puig")):
+            failures.append("Bilingual name detection failed")
+        watcher.stage = "quality"
+        cases = [json.loads(row) for row in smoke_quality.CORPUS.read_text(encoding="utf-8").splitlines()]
+        for mode in ("balanced", "conservative", "aggressive"):
+            if not smoke_quality.measure(cases, mode, args.port):
+                failures.append(f"Detection regression in {mode}")
 
     watcher.stage = "idle"
     time.sleep(3)

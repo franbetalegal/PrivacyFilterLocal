@@ -57,6 +57,9 @@ export default function InfoTab() {
       </table>
 
       <h2>Formatos admitidos</h2>
+      {health?.markdown_available === false && (
+        <p>Edición básica. La conversión a Markdown está disponible en la edición completa.</p>
+      )}
       <ul>
         <li>Texto: .txt, .md, .csv, .json, .log, .py, .js, .xml, .html</li>
         <li>PDF: .pdf (devuelve un PDF anonimizado)</li>

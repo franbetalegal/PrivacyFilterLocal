@@ -129,6 +129,9 @@ export default function App() {
     );
   }
 
+  const markdown = health?.markdown_available !== false;
+  const tabs = TABS.filter((t) => t.key !== "markdown" || markdown);
+  const current = tab === "markdown" && !markdown ? "text" : tab;
   return (
     <div className="app">
       {serverLost ? (
@@ -174,12 +177,12 @@ export default function App() {
       </header>
 
       <nav className="tabs" role="tablist">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button
             key={t.key}
             role="tab"
-            aria-selected={tab === t.key}
-            className={`tab ${tab === t.key ? "active" : ""}`}
+            aria-selected={current === t.key}
+            className={`tab ${current === t.key ? "active" : ""}`}
             onClick={() => openTab(t.key)}
           >
             {t.label}
@@ -191,11 +194,11 @@ export default function App() {
         {/* Mounted on first open, hidden rather than unmounted afterwards, so
             work in progress survives a tab switch. Lazily, so opening the app
             does not fire every tab's start-up requests at once. */}
-        {TABS.map((t) =>
+        {tabs.map((t) =>
           opened.has(t.key) ? (
-            <div key={t.key} role="tabpanel" hidden={tab !== t.key}>
+            <div key={t.key} role="tabpanel" hidden={current !== t.key}>
               {t.key === "text" && <TextTab />}
-              {t.key === "files" && <FilesTab />}
+              {t.key === "files" && <FilesTab markdown={markdown} />}
               {t.key === "markdown" && <MarkdownTab />}
               {t.key === "restore" && <RestoreTab />}
               {t.key === "dictionary" && <DictionaryTab />}

@@ -94,7 +94,7 @@ async def lifespan(app: FastAPI):
     # per-component state are exposed via /api/health, and the UI stays on the
     # "Preparing" screen until everything is in place — an app that anonymises
     # with the name detector missing looks like it worked and did not.
-    from server import downloads
+    from server import downloads, pdf_review
 
     downloads.sweep_stale_temp_files()
     try:
@@ -108,6 +108,7 @@ async def lifespan(app: FastAPI):
         while True:
             await asyncio.sleep(300)
             downloads.sweep_expired()
+            pdf_review.expire()
 
     sweeper = asyncio.create_task(expire_downloads())
     try:
@@ -116,7 +117,7 @@ async def lifespan(app: FastAPI):
         sweeper.cancel()
 
 
-app = FastAPI(title="Privacy Filter - Local", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="Privacy Filter - Local", version=(PROJECT_DIR / "VERSION").read_text().strip(), lifespan=lifespan)
 
 # Permissive CORS so the Vite dev server (different port) can call the API.
 # In production the frontend is served from the same origin, so this is a no-op.

@@ -48,15 +48,17 @@ def _matches(pred_start: int, pred_end: int, gold: GoldSpan, *, exact: bool) -> 
 class _Counts:
     tp: int = 0        # predictions that hit a gold span
     fp: int = 0        # predictions that hit nothing
-    fn: int = 0        # gold spans no prediction covered
+    fn: int = 0
+    covered: int = 0        # gold spans no prediction covered
 
     def precision(self) -> float:
         denom = self.tp + self.fp
         return self.tp / denom if denom else 0.0
 
     def recall(self) -> float:
-        denom = self.tp + self.fn
-        return self.tp / denom if denom else 0.0
+        # Multiple predictions can overlap a single gold annotation.
+        denom = self.covered + self.fn
+        return self.covered / denom if denom else 0.0
 
     def f1(self) -> float:
         p, r = self.precision(), self.recall()
@@ -70,6 +72,7 @@ class _Counts:
             "tp": self.tp,
             "fp": self.fp,
             "fn": self.fn,
+            "covered": self.covered,
         }
 
 
@@ -165,7 +168,7 @@ def score_examples(
     label_gold_total: dict[str, int] = {}
     label_gold_hit: dict[str, int] = {}
     leaks: list[Leak] = []
-    n_examples = n_gold = n_pred = 0
+    n_examples = n_gold = n_pred = fully_covered = 0
 
     for idx, (example, result) in enumerate(zip(examples, results)):
         n_examples += 1
@@ -179,11 +182,13 @@ def score_examples(
         overall.tp += tp
         overall.fp += fp
         overall.fn += fn
+        overall.covered += len(example.spans) - fn
 
         etp, efp, efn, _, _ = _score_example(example, predicted, exact=True)
         exact.tp += etp
         exact.fp += efp
         exact.fn += efn
+        exact.covered += len(example.spans) - efn
 
         # Typed per-label bookkeeping (relaxed matching).
         for label, hit in pred_hits:
@@ -199,7 +204,14 @@ def score_examples(
 
         # Leak check: gold PII text must not survive in the redacted output.
         redacted = getattr(result, "redacted_text", "") or ""
+        # A partial hit can leave a surname in clear text even when the
+        # complete gold string has disappeared. Measure the union of ranges.
+        covered = bytearray(len(example.text))
+        for span in predicted:
+            if 0 <= span.start < span.end <= len(covered):
+                covered[span.start:span.end] = b"\x01" * (span.end - span.start)
         for g in example.spans:
+            fully_covered += int(all(covered[g.start:g.end]))
             piece = example.text[g.start:g.end]
             if piece and piece in redacted:
                 leaks.append(Leak(example_index=idx, text=piece, label=g.label))
@@ -222,7 +234,7 @@ def score_examples(
         }
 
     return EvalReport(
-        overall=overall.as_dict(),
+        overall={**overall.as_dict(), "fully_covered": fully_covered},
         exact=exact.as_dict(),
         by_label=by_label,
         leaks=leaks,

@@ -28,7 +28,15 @@ const RENDERERS: Record<string, Renderer> = {
       : `Se detectaron ${n} fragmentos de datos personales que no pudieron eliminarse del documento anonimizado. Revíselo antes de compartirlo.`;
   },
   verification_unavailable_scanned: () =>
-    'No se pudo verificar el documento anonimizado: procede de un escaneado y la copia resultante no tiene capa de texto, así que no es posible comprobar automáticamente si algún dato sobrevive dentro de la imagen. Revíselo manualmente antes de compartirlo.',
+    'La comprobación automática fue parcial. Revise las imágenes y el texto de la copia antes de compartirla.',
+  verification_ocr: () =>
+    'La copia se ha revisado con OCR. Puede haber errores de lectura. Compruebe las imágenes antes de compartirla.',
+  ocr_incomplete: (p) =>
+    `El OCR no pudo leer todas las páginas. Revise manualmente las páginas ${Array.isArray(p.pages) ? p.pages.join(', ') : ''}.`,
+  review_mismatch: () =>
+    'La selección ya no coincide con el PDF. Vuelva a detectar los datos antes de aplicar los cambios.',
+  markdown_unavailable: () =>
+    'La conversión a Markdown requiere la edición completa.',
   tokenizer_decode_mismatch: () =>
     'El texto de entrada no coincide exactamente con la reconstrucción interna del modelo, así que las posiciones detectadas provienen del texto reconstruido. Revise el resultado con especial atención.',
   restore_unknown_placeholders: (p) => {

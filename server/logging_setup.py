@@ -1,8 +1,7 @@
 """Rotating file logging for the FastAPI app.
 
-Mirrors stdlib logging to a rotating file so users can send diagnostics; the
-resulting path is also read by the ``/api/diagnostics`` endpoint to attach
-recent logs to the support bundle it produces.
+Local operational logs stay on the machine. Support exports contain
+only structured component status.
 """
 
 from __future__ import annotations

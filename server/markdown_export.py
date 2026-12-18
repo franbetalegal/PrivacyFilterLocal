@@ -32,6 +32,11 @@ from typing import Optional
 
 logger = logging.getLogger("privacy_filter.markdown_export")
 
+
+def available():
+    from importlib.util import find_spec
+    return find_spec("markitdown") is not None
+
 # mammoth (which markitdown uses for DOCX) correctly escapes ``_`` as ``\_`` so
 # ``NOMBRE_1`` isn't parsed as partial italics. It is right by the spec, but our
 # placeholders are meant to be pasted verbatim into an LLM, and ``[NOMBRE\_1]``
@@ -111,7 +116,7 @@ def to_markdown(
         # (PDF/DOCX) is already produced and downloadable. Log, fall back, and
         # move on. The caller decides whether to expose the .md at all.
         logger.warning(
-            "markitdown could not convert %s: %s", Path(redacted_path).name, exc,
+            "Markdown conversion failed (%s)", type(exc).__name__,
         )
         markdown = ""
 
@@ -135,7 +140,8 @@ def _pdf_needs_ocr(pdf_path: str) -> bool:
     import fitz
 
     with fitz.open(pdf_path) as doc:
-        return any(not page.get_text("text").strip() for page in doc)
+        from server.pdf_ops import needs_ocr
+        return any(needs_ocr(page) for page in doc)
 
 
 def _ocr_text(pdf_path: str) -> str:

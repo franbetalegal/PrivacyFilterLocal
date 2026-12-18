@@ -152,3 +152,22 @@ describe('FilesTab', () => {
     expect(links[1].getAttribute('download')).toBe('b_ANON.pdf');
   });
 });
+
+describe("Perfiles de instalación y verificación", () => {
+  it("omite la conversión opcional en la edición básica", () => {
+    render(<FilesTab markdown={false} />);
+    expect(screen.queryByText(/convertir también a markdown/i)).not.toBeInTheDocument();
+  });
+
+  it("solicita la comprobación OCR y permite revisar un PDF", async () => {
+    vi.mocked(redactFile).mockResolvedValueOnce(fakeResult());
+    render(<FilesTab />);
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await userEvent.upload(input, pdf("prueba.pdf"));
+    await userEvent.click(screen.getByRole("checkbox", { name: /imágenes del PDF/i }));
+    await userEvent.click(screen.getByRole("button", { name: /Procesar archivo/i }));
+    expect(redactFile).toHaveBeenLastCalledWith(
+      expect.any(File), "balanced", expect.any(AbortSignal), false, true, true,
+    );
+  });
+});

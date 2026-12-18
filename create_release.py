@@ -80,12 +80,10 @@ def create_release(token, version, changelog):
     body = (
         f"## What's New\n\n{changelog}\n\n---\n\n"
         "## Download\n\n"
-        f"- **Windows:** `PrivacyFilter-Setup-v{version}.exe` — double-click; it "
-        "extracts into a `PrivacyFilter` folder next to the .exe and starts "
-        "automatically.\n"
-        f"- **Linux (technical users):** `PrivacyFilter-linux-v{version}.tar.gz` — "
-        "extract and run `./run.sh`.\n\n"
-        "The first run downloads the model (~2.7 GB); progress is shown in the app.\n\n"
+        f"- **Windows Full** `PrivacyFilter-Setup-v{version}.exe` includes Markdown conversion.\n"
+        f"- **Windows Basic** `PrivacyFilter-Basic-Setup-v{version}.exe` uses the same detectors.\n\n"
+        "The first run downloads OPF and the selected name models. "
+        "Spanish and Catalan are selected by default.\n\n"
         "_Artifacts are normally built and attached automatically by CI on tag "
         "push (`.github/workflows/release.yml`)._"
     )

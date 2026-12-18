@@ -8,7 +8,7 @@ import threading
 
 from fastapi import APIRouter, Response
 
-from server import inference, logging_setup
+from server import inference, markdown_export
 
 logger = logging.getLogger("privacy_filter")
 
@@ -17,60 +17,35 @@ router = APIRouter()
 
 @router.get("/api/diagnostics")
 def api_diagnostics() -> Response:
-    """Return a small .zip with version, environment and recent logs.
-
-    Lets the user download a support bundle to send. No secrets are included
-    (only which env vars are *set*, never their values).
-    """
+    """Export allowlisted operational data. Never attach raw logs or paths."""
     import io
     import json
     import platform
-    import sys
     import zipfile
-
     from app_update import get_local_version
 
-    cp = inference.checkpoint_dir()
+    status = inference.status()
+    parts = status["components"]
     info = {
         "version": get_local_version(),
-        "platform": platform.platform(),
-        "python": sys.version,
-        "model": inference.status(),
-        "checkpoint_dir": str(cp),
-        "checkpoint_present": inference._checkpoint_is_valid(cp),
-        # Every detection component, not just opf. A support bundle that says
-        # the checkpoint is fine while the NER models are absent describes an
-        # app that cannot find a name written in caps and looks healthy.
-        "components": inference.components(),
-        "env_set": {
-            k: bool(os.environ.get(k))
-            for k in (
-                "OPF_CHECKPOINT", "HF_HOME", "TIKTOKEN_CACHE_DIR",
-                "PF_HOST", "PF_PORT", "PF_LOG_DIR", "TEMP",
-            )
+        "platform": platform.system(),
+        "python": platform.python_version(),
+        "ready": status["ready"],
+        "device": status["device"],
+        "markdown_available": markdown_export.available(),
+        "components": {
+            name: {key: value for key, value in part.items()
+                   if key in {"available", "loaded", "installing", "install_pct",
+                              "downloading", "download_pct", "warm", "warming"}
+                   and isinstance(value, (bool, int, float))}
+            for name, part in parts.items()
         },
+        "failed_components": [key for key, part in parts.items() if part.get("error")],
+        "ner_model_count": len(parts["ner"]["models"]),
     }
-
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("info.json", json.dumps(info, indent=2, default=str))
-        log_path = logging_setup.get_log_path()
-        if log_path and log_path.exists():
-            try:
-                text = log_path.read_text(encoding="utf-8", errors="replace")
-                zf.writestr("privacy-filter.log", text[-200_000:])  # last ~200 KB
-            except OSError:
-                pass
-            # The two files that explain a process that died without a Python
-            # traceback: native crash dumps, and whatever pythonw redirected.
-            for extra in ("crash.log", "server-stdout.log"):
-                path = log_path.parent / extra
-                try:
-                    if path.is_file() and path.stat().st_size:
-                        text = path.read_text(encoding="utf-8", errors="replace")
-                        zf.writestr(extra, text[-100_000:])
-                except OSError:
-                    pass
+        zf.writestr("info.json", json.dumps(info, indent=2))
     buf.seek(0)
     return Response(
         content=buf.getvalue(),

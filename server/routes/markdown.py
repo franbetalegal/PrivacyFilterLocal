@@ -42,6 +42,8 @@ async def api_convert_to_markdown(
     and :mod:`tests.test_offline_guarantee` blocks the network-facing
     ``markitdown`` extras from ever being installed.
     """
+    if not markdown_export.available():
+        raise HTTPException(503, detail=messages.message(messages.MARKDOWN_UNAVAILABLE))
     ext = Path(file.filename or "").suffix.lower()
     if ext not in MARKDOWN_ONLY_EXTS:
         raise HTTPException(
@@ -85,4 +87,6 @@ async def api_convert_to_markdown(
             "used_ocr": used_ocr,
         }
     finally:
+        from server import pdf_ops
+        pdf_ops.clear_extract_cache()
         downloads.safe_unlink(in_path)

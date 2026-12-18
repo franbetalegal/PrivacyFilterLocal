@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   redactFile,
   applyRedaction,
+  discardReview,
   getHealth,
   isAbort,
   downloadUrl,
@@ -40,6 +41,7 @@ interface Job {
   elapsed?: number;
   timings?: StageTimings;
   downloadToken?: string | null;
+  reviewToken?: string | null;
   downloadName?: string | null;
   markdownToken?: string | null;
   markdownName?: string | null;
@@ -51,7 +53,7 @@ function newJob(file: File): Job {
   return { file, status: "pending", spans: [], selection: [] };
 }
 
-export default function FilesTab() {
+export default function FilesTab({ markdown = true }: { markdown?: boolean }) {
   // One-file mode = jobs.length === 1 (human-in-the-loop review). N-file mode
   // = queue with no per-file review; the two share this single state array
   // so the flow scales up cleanly.
@@ -59,6 +61,7 @@ export default function FilesTab() {
   const [modelReady, setModelReady] = useState(true);
   const [mode, setMode] = useState<Mode>("balanced");
   const [alsoMarkdown, setAlsoMarkdown] = useState(false);
+  const [verifyOcr, setVerifyOcr] = useState(false);
   const [saveExample, setSaveExample] = useState(false);
   const [captureMsg, setCaptureMsg] = useState<string | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -78,6 +81,16 @@ export default function FilesTab() {
 
   const singleMode = jobs.length === 1;
   const single = singleMode ? jobs[0] : null;
+  const reviewToken = single?.reviewToken;
+  useEffect(() => {
+    if (!reviewToken) return;
+    const discard = () => discardReview(reviewToken);
+    window.addEventListener("pagehide", discard);
+    return () => {
+      window.removeEventListener("pagehide", discard);
+      discard();
+    };
+  }, [reviewToken]);
   const isReviewable =
     single !== null && DOC_EXTS.has(ext(single.file.name));
   const keptSpans = useMemo(
@@ -123,10 +136,11 @@ export default function FilesTab() {
     try {
       const t0 = performance.now();
       const res = await redactFile(
-        job.file, mode, controller.signal, alsoMarkdown,
+        job.file, mode, controller.signal, markdown && alsoMarkdown, singleMode, verifyOcr,
       );
       updateJob(index, {
         status: "done",
+        reviewToken: res.review_token,
         spans: res.detected_spans,
         selection: res.detected_spans.map(() => true),
         elapsed: Math.max(res.elapsed ?? 0, (performance.now() - t0) / 1000),
@@ -204,7 +218,8 @@ export default function FilesTab() {
     try {
       const t0 = performance.now();
       const res = await applyRedaction(
-        single.file, keptSpans, controller.signal, saveExample, alsoMarkdown,
+        single.file, keptSpans, controller.signal, saveExample, markdown && alsoMarkdown,
+        reviewToken, verifyOcr,
       );
       updateJob(0, {
         elapsed: Math.max(res.elapsed ?? 0, (performance.now() - t0) / 1000),
@@ -268,7 +283,15 @@ export default function FilesTab() {
 
       <ModeSelector value={mode} onChange={setMode} disabled={busy} />
 
-      <label
+      {jobs.some((j) => ext(j.file.name) === ".pdf") && (
+        <label className="save-example">
+          <input type="checkbox" checked={verifyOcr} disabled={busy}
+            onChange={(e) => setVerifyOcr(e.target.checked)} />
+          Revisar también las imágenes del PDF anonimizado con OCR (tarda más)
+        </label>
+      )}
+
+      {markdown && <label
         className="save-example"
         title="Convierte el documento anonimizado a Markdown para poder pegarlo en una IA con menos tokens y con la estructura (títulos, listas y tablas) preservada."
       >
@@ -279,7 +302,7 @@ export default function FilesTab() {
           onChange={(e) => setAlsoMarkdown(e.target.checked)}
         />
         Convertir también a Markdown (para pegar en una IA)
-      </label>
+      </label>}
 
       <div className="row">
         {singleMode && (

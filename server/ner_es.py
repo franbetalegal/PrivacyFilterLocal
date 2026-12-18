@@ -59,7 +59,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from server import ner_models
+from server import jobs, ner_models
 from server.lexicon_es import (
     BIRTH_DATE_TRIGGERS,
     ENTITY_MARKERS,
@@ -166,6 +166,14 @@ def _load() -> None:
                     source,
                     disable=["parser", "attribute_ruler", "lemmatizer"],
                 )
+                # The stock 3.8 pipelines embed an independent encoder inside
+                # ner. Custom pipelines may depend on the shared tok2vec.
+                encoder = nlp.config["components"].get("ner", {}).get("model", {}).get("tok2vec")
+                if (name in {"es_core_news_lg", "ca_core_news_lg"} and encoder
+                        and encoder.get("@architectures") == "spacy.Tok2Vec.v2"):
+                    for component in ("morphologizer", "tok2vec"):
+                        if component in nlp.pipe_names:
+                            nlp.disable_pipe(component)
             except (OSError, ValueError) as exc:
                 logger.warning(
                     "NER model %r could not be loaded from %s (%s).",
@@ -965,6 +973,74 @@ def normalize_allcaps_runs(block: str) -> str | None:
     return normalised
 
 
+def _batch_entities(batch):
+    """Deduplicate by exact view, then replay in the original tie-break order."""
+    selected = {}
+    groups = {}
+    for _, _, view in batch:
+        if view not in selected:
+            selected[view] = tuple(_select_nlps_for(view))
+            for nlp in selected[view]:
+                groups.setdefault(nlp, []).append(view)
+
+    found = {}
+    for nlp, views in groups.items():
+        jobs.check()
+        for view, doc in zip(views, nlp.pipe(views, batch_size=32), strict=True):
+            found[nlp, view] = [(e.start_char, e.end_char, e.label_) for e in doc.ents]
+    for offset, original, view in batch:
+        for nlp in selected[view]:
+            for start, end, label in found[nlp, view]:
+                yield offset, original, start, end, label
+
+
+def _entities(text):
+    # Bound both pending strings and live spaCy documents, even on long forms.
+    batch = []
+    size = 0
+    for offset, block in _iter_segments(text):
+        for view in (block, normalize_allcaps_runs(block)):
+            if view is None:
+                continue
+            if batch and (len(batch) >= 128 or size + len(view) > 24000):
+                yield from _batch_entities(batch)
+                batch = []
+                size = 0
+            batch.append((offset, block, view))
+            size += len(view)
+    if batch:
+        yield from _batch_entities(batch)
+
+
+# A declaration alone can refer to taxes or goods. Require the judicial
+# officer on the right, and exclude common non-person headings.
+_DECLARATION = re.compile(
+    r"\bDECLARACI[ÓO]N[ \t]+DE[ \t]+"
+    r"(?P<name>[A-ZÁÉÍÓÚÜÑÇ][A-ZÁÉÍÓÚÜÑÇ'’-]+(?:[ \t]+[A-ZÁÉÍÓÚÜÑÇ][A-ZÁÉÍÓÚÜÑÇ'’-]+){1,3})"
+    r"(?=[ \t]+ANTE[ \t]+(?:EL|LA)[ \t]+(?:SECRETARI[OA] JUDICIAL|JUEZ|JUEZA|MAGISTRAD[OA])\b)"
+)
+_ROLE_AFTER = re.compile(
+    r"^[ \t]*,?[ \t]+(?:en calidad de|como)[ \t]+(?:parte[ \t]+)?"
+    r"(?:administrador(?:a)?|demandad[oa]|codemandad[oa]|testigo|procurador(?:a)?|abogad[oa])\b",
+    re.I,
+)
+
+
+def _judicial_names(text):
+    for match in _DECLARATION.finditer(text):
+        name = match["name"]
+        words = name.lower().split()
+        if (_looks_like_legal_entity(words)
+                or any(w in _FUNCTION_WORDS or _in_vocab(w, NEVER_IN_NAME)
+                       or w in {"bienes", "renta", "impuestos", "patrimonio", "herederos",
+                                "ingresos", "testigos", "derechos", "responsabilidad"}
+                       for w in words)
+                or is_probably_false_positive(name, label="ES_NER_PER")):
+            continue
+        yield NERSpan(start=match.start("name"), end=match.end("name"),
+                      entity_type="ES_NER_PER", score=_NER_BASELINE_SCORE, text=name)
+
+
 def analyze(text: str, *, strict: bool = True) -> list[NERSpan]:
     """Run per-block language-appropriate NER over the whole document.
 
@@ -983,77 +1059,73 @@ def analyze(text: str, *, strict: bool = True) -> list[NERSpan]:
         return []
     seen: set[tuple[int, int, str]] = set()
     results: list[NERSpan] = []
-    for start_off, block in _iter_segments(text):
-        # Two views of the same segment: as written, and with all-caps runs
-        # title-cased so the case-sensitive models can see names in caps. The
-        # normalised view is length-preserving, so entity offsets from it index
-        # straight back into the original text; span text is always taken from
-        # the original so redaction replaces what the document really contains.
-        views = [block]
-        normalised = normalize_allcaps_runs(block)
-        if normalised is not None:
-            views.append(normalised)
-        for view in views:
-            for nlp in _select_nlps_for(view):
-                doc = nlp(view)
-                for ent in doc.ents:
-                    start_c = ent.start_char
-                    end_c = ent.end_char
-                    ent_text = block[start_c:end_c]
-                    # Public-phrase and content-based filters run on the ORIGINAL
-                    # text first, because trimming a form label like "Codi Segur de
-                    # Verificació" would leave "Codi Segur de" — no longer a match
-                    # for the phrase stoplist.
-                    contexto = block[:start_c]
-                    # spaCy may have swallowed the announcing words into the span
-                    # ("COMPARECENCIA DE <nombre>" as one ORG). Peel them off so
-                    # the trigger is visible to the context check and the span
-                    # boundaries land on the name itself.
-                    if ent.label_ == "ORG" and ent.label_ not in _ENABLED_LABELS:
-                        peeled, dropped_front = strip_leading_person_trigger(ent_text)
-                        if dropped_front:
-                            ent_text = peeled
-                            start_c += dropped_front
-                            contexto = block[:start_c]
-                    label = _resolve_label(ent.label_, ent_text, contexto)
-                    if label is None:
-                        continue
-                    if is_probably_false_positive(
-                        ent_text,
-                        strict=strict,
-                        label=f"ES_NER_{label}",
-                        context=contexto,
-                    ):
-                        continue
-                    # Trim trailing role/label tokens ("Nicolau Ferrera Bosch Domicilio"
-                    # → "Nicolau Ferrera Bosch", "Iria Tipus d'enviament" → "Iria").
-                    trimmed_text, dropped = trim_trailing_role_words(ent_text)
-                    if dropped:
-                        ent_text = trimmed_text
-                        end_c -= dropped
-                        if end_c <= start_c:
-                            continue
-                        # Re-check on the trimmed form: after peeling role words
-                        # a genuine name may still be left, but a heading remnant
-                        # like "Codi Segur de" should be dropped too.
-                        if is_probably_false_positive(
-                            ent_text,
-                            strict=strict,
-                            label=f"ES_NER_{label}",
-                            context=contexto,
-                        ):
-                            continue
-                    abs_start = start_off + start_c
-                    abs_end = start_off + end_c
-                    key = (abs_start, abs_end, label)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    results.append(NERSpan(
-                        start=abs_start,
-                        end=abs_end,
-                        entity_type=f"ES_NER_{label}",
-                        score=_NER_BASELINE_SCORE,
-                        text=ent_text,
-                    ))
+    for start_off, block, start_c, end_c, source_label in _entities(text):
+        ent_text = block[start_c:end_c]
+        # Public-phrase and content-based filters run on the ORIGINAL
+        # text first, because trimming a form label like "Codi Segur de
+        # Verificació" would leave "Codi Segur de" — no longer a match
+        # for the phrase stoplist.
+        context = block[max(0, start_c - _CONTEXT_CHARS):start_c]
+        # spaCy may have swallowed the announcing words into the span
+        # ("COMPARECENCIA DE <nombre>" as one ORG). Peel them off so
+        # the trigger is visible to the context check and the span
+        # boundaries land on the name itself.
+        if source_label == "ORG" and source_label not in _ENABLED_LABELS:
+            peeled, dropped_front = strip_leading_person_trigger(ent_text)
+            if dropped_front:
+                ent_text = peeled
+                start_c += dropped_front
+                context = block[max(0, start_c - _CONTEXT_CHARS):start_c]
+        # Some names with ambiguous surnames are classified as MISC.
+        # Require a person trigger, a role on the right and title case.
+        if (source_label == "MISC" and "PER" in _ENABLED_LABELS
+                and has_person_trigger(context) and _ROLE_AFTER.match(block[end_c:end_c + 80])
+                and 2 <= len(ent_text.split()) <= 5
+                and all(w.istitle() and w.isalpha() for w in ent_text.split())
+                and not _looks_like_legal_entity(ent_text.split())):
+            source_label = "PER"
+        label = _resolve_label(source_label, ent_text, context)
+        if label is None:
+            continue
+        if is_probably_false_positive(
+            ent_text,
+            strict=strict,
+            label=f"ES_NER_{label}",
+            context=context,
+        ):
+            continue
+        # Trim trailing role/label tokens ("Nicolau Ferrera Bosch Domicilio"
+        # → "Nicolau Ferrera Bosch", "Iria Tipus d'enviament" → "Iria").
+        trimmed_text, dropped = trim_trailing_role_words(ent_text)
+        if dropped:
+            ent_text = trimmed_text
+            end_c -= dropped
+            if end_c <= start_c:
+                continue
+            # Re-check on the trimmed form: after peeling role words
+            # a genuine name may still be left, but a heading remnant
+            # like "Codi Segur de" should be dropped too.
+            if is_probably_false_positive(
+                ent_text,
+                strict=strict,
+                label=f"ES_NER_{label}",
+                context=context,
+            ):
+                continue
+        abs_start = start_off + start_c
+        abs_end = start_off + end_c
+        key = (abs_start, abs_end, label)
+        if key in seen:
+            continue
+        seen.add(key)
+        results.append(NERSpan(
+            start=abs_start,
+            end=abs_end,
+            entity_type=f"ES_NER_{label}",
+            score=_NER_BASELINE_SCORE,
+            text=ent_text,
+        ))
+    if "PER" in _ENABLED_LABELS:
+        results.extend(span for span in _judicial_names(text)
+                       if (span.start, span.end, "PER") not in seen)
     return results

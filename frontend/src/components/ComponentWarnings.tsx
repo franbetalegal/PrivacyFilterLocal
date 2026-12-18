@@ -8,11 +8,19 @@ import type { Health } from "../api";
  *  detectado nada" se lee igual que un documento limpio. */
 export default function ComponentWarnings({ health }: { health: Health | null }) {
   const ocr = health?.components?.ocr;
-  if (!ocr || ocr.available) return null;
+  const models = health?.components?.ner?.models;
+  const spanishOnly = models?.length === 1 && models[0].name.startsWith("es_");
+  if ((!ocr || ocr.available) && !spanishOnly) return null;
 
   return (
     <div className="banners">
-      <div className="banner warning-banner" role="status">
+      {spanishOnly && (
+        <div className="banner warning-banner" role="status">
+          Solo está activo el detector de nombres en castellano. Para documentos
+          en catalán, active también el modelo de catalán en el instalador.
+        </div>
+      )}
+      {ocr && !ocr.available && <div className="banner warning-banner" role="status">
         <div>
           <strong>Los documentos escaneados no se pueden leer.</strong>
           <p className="muted">
@@ -27,7 +35,7 @@ export default function ComponentWarnings({ health }: { health: Health | null })
             cabecera y envíelo para soporte, o vuelva a instalar la aplicación.
           </p>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

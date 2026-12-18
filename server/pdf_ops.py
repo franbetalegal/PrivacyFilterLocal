@@ -122,7 +122,7 @@ def _ocr_line_breaks_enabled() -> bool:
     return os.environ.get("PF_OCR_LINE_BREAKS", "1").strip() not in ("", "0")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CharCoord:
     """Where the i-th character of the extracted text lives on the page.
 
@@ -136,6 +136,58 @@ class CharCoord:
     from_ocr: bool = False
 
 
+def has_scan_image(page) -> bool:
+    """Ignore logos. Account for scans split into several horizontal strips."""
+    area = page.rect.get_area()
+    if not area:
+        return False
+    return sum((page.rect & img["bbox"]).get_area()
+               for img in page.get_image_info()) >= 0.45 * area
+
+
+def needs_ocr(page, native=None) -> bool:
+    """A page number, watermark or header does not describe the image body."""
+    if native is None:
+        native = page.get_text("text")
+    if not native.strip():
+        return True
+    if not has_scan_image(page):
+        return False
+    # A substantive, distributed text layer already covers the scan.
+    if len(native.strip()) < 160:
+        return True
+    bands = {int(6 * word[1] / max(1, page.rect.height))
+             for word in page.get_text("words") if word[4].strip()}
+    return len(bands) < 3
+
+
+def _ocr_additions(page, page_idx, fitz_mod, ocr_threads, native):
+    text, coords = _ocr_page(page, page_idx, fitz_mod, ocr_threads=ocr_threads)
+    if not text.strip():
+        # Mark attempted but unreadable pages, including in parallel workers.
+        return "\n", [CharCoord(page_idx, None, True)]
+    if not native.strip():
+        return text, coords
+    # Skip a duplicate line only when native text matches at that location.
+    # An identical string elsewhere may itself be PII and needs a rectangle.
+    parts, kept = [], []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        group = coords[offset:offset + len(line)]
+        offset += len(line)
+        box = fitz_mod.Rect()
+        for coord in group:
+            if coord.rect is not None:
+                box |= coord.rect
+        if not box.is_empty:
+            region = page.get_textbox(box + (-2, -4, 2, 4))
+            if line.split() == region.split():
+                continue
+        parts.append(line)
+        kept.extend(group)
+    return "".join(parts), kept
+
+
 def _extract_page(page, page_idx: int, fitz_mod, *, ocr_threads: int = 1):
     """Return ``(text, [CharCoord, ...])`` for one page using rawdict.
 
@@ -144,16 +196,13 @@ def _extract_page(page, page_idx: int, fitz_mod, *, ocr_threads: int = 1):
     see :func:`_ocr_page` for why this matters when pages are processed
     concurrently.
     """
-    # Cheap test first. ``rawdict`` costs ~100 ms on an image-only page because
-    # it materialises the embedded image bytes into the returned dict — data we
-    # then skip via the ``type != 0`` filter below. ``get_text("text")`` answers
-    # "is there a text layer?" in ~0.08 ms, so probing with it saves ~23 s of
-    # CPU on a 232-page scan. Behaviour is identical: with no text layer the
-    # loop below sets no characters and we'd fall through to OCR anyway.
-    if not page.get_text("text").strip():
-        return _ocr_page(page, page_idx, fitz_mod, ocr_threads=ocr_threads)
+    native = page.get_text("text")
+    if not native.strip():
+        return _ocr_additions(page, page_idx, fitz_mod, ocr_threads, native)
 
-    raw = page.get_text("rawdict")
+    # Never materialise image bytes just to obtain character positions.
+    flags = fitz_mod.TEXTFLAGS_RAWDICT & ~fitz_mod.TEXT_PRESERVE_IMAGES
+    raw = page.get_text("rawdict", flags=flags)
     parts: list[str] = []
     coords: list[CharCoord] = []
     found_char = False
@@ -171,8 +220,10 @@ def _extract_page(page, page_idx: int, fitz_mod, *, ocr_threads: int = 1):
             coords.append(CharCoord(page_idx, None))
         parts.append("\n")
         coords.append(CharCoord(page_idx, None))
-    if not found_char:
-        return _ocr_page(page, page_idx, fitz_mod, ocr_threads=ocr_threads)
+    if not found_char or needs_ocr(page, native):
+        extra, mapping = _ocr_additions(page, page_idx, fitz_mod, ocr_threads, native)
+        parts.append(extra)
+        coords.extend(mapping)
     return "".join(parts), coords
 
 
@@ -377,18 +428,10 @@ _pdf_pool_lock = threading.Lock()
 _pdf_pool: Optional[ProcessPoolExecutor] = None
 _pdf_pool_size = 0
 
-# Extraction cache keyed by content digest + size. A single upload is extracted
-# twice per request (detection, then the rebuild inside redact_by_offsets); the
-# leak check no longer comes through here, since server/verify.py reads the
-# output's text layer directly. Keying on content rather than path also makes
-# the /api/redact-file/apply re-upload a cache hit instead of a second OCR pass.
-#
-# Small on purpose (2 entries): the API only handles one active upload at a
-# time in practice, and stale entries hold no PII beyond what the caller
-# already has in memory for the same request. Not thread-safe by design —
-# concurrent requests would each be over their own upload path.
+# Request-local reuse (including Markdown and evaluation capture). Review
+# across requests retains only the selected rectangles in server.pdf_review.
 _EXTRACT_CACHE_SIZE = 2
-_extract_cache: list[tuple[tuple[str, int, int], tuple[str, list[CharCoord]]]] = []
+_extract_cache: list[tuple[tuple[str, int], tuple[str, list[CharCoord]]]] = []
 _extract_cache_lock = threading.Lock()
 
 
@@ -402,7 +445,13 @@ def _cache_key(pdf_path: str) -> Optional[tuple[str, int]]:
     try:
         st = os.stat(pdf_path)
         with open(pdf_path, "rb") as fh:
-            digest = hashlib.blake2b(fh.read(), digest_size=16).hexdigest()
+            hasher = hashlib.blake2b(digest_size=16)
+            for block in iter(lambda: fh.read(1024 * 1024), b""):
+                hasher.update(block)
+            for key in ("PF_OCR_LANG", "PF_OCR_DPI", "PF_OCR_LINE_BREAKS",
+                        "PF_OCR_CLAMP_NATIVE", "PF_TESSDATA_DIR"):
+                hasher.update(b"\0" + os.environ.get(key, "").encode())
+            digest = hasher.hexdigest()
     except OSError:
         return None
     return (digest, st.st_size)
@@ -508,10 +557,7 @@ def extract_with_map(pdf_path: str) -> Optional[tuple[str, list[CharCoord]]]:
     :mod:`server.concurrency`) — otherwise this runs sequentially in the
     current process, identically to before parallel extraction existed.
 
-    Results are cached by ``(path, size, mtime)`` so a single request that
-    extracts the same upload multiple times (detection → redaction rebuild →
-    leak verification) only pays the OCR cost once. See
-    :func:`clear_extract_cache` for the request-end cleanup.
+    Results are cached by content and OCR settings until request teardown.
     """
     key = _cache_key(pdf_path)
     if key is not None:
@@ -530,7 +576,7 @@ def extract_with_map(pdf_path: str) -> Optional[tuple[str, list[CharCoord]]]:
         # This read is far cheaper than the OCR it lets us decide to parallelize.
         ocr_pages = 0
         for page in probe:
-            if not page.get_text("text").strip():
+            if needs_ocr(page):
                 ocr_pages += 1
         probe.close()
     except Exception as exc:  # noqa: BLE001
@@ -642,41 +688,42 @@ def _merge_rects_by_line(rects, y_tolerance: float = 1.0):
     return merged
 
 
-def redact_by_offsets(input_path: str, output_path: str, detected_spans) -> None:
-    """Apply redactions to a PDF using each span's ``(start, end)`` offsets.
+def span_rectangles(coords, spans):
+    """Keep only the geometry needed to review these particular offsets."""
+    result = {}
+    for span in spans:
+        start, end = int(span.start), int(span.end)
+        if not 0 <= start < end <= len(coords):
+            raise ValueError("Invalid PDF offsets")
+        per_page = defaultdict(list)
+        for i in range(start, end):
+            c = coords[i]
+            if c.rect is not None:
+                per_page[c.page_index].append(c.rect)
+        result[start, end] = [(page, rect) for page, rects in per_page.items()
+                              for rect in _merge_rects_by_line(rects)]
+    return result
 
-    The map used to translate offsets → rectangles is rebuilt from the same
-    input file so it is identical to the one seen by the pipeline; assuming
-    :func:`extract_text` is deterministic on a given file, offsets from spans
-    detected on that extraction remain valid here.
-    """
-    result = extract_with_map(input_path)
-    if result is None:
-        raise RuntimeError(f"Could not re-extract PDF for redaction: {input_path}")
-    text, coords = result
 
+def redact_by_offsets(input_path: str, output_path: str, detected_spans, geometry=None) -> None:
+    """Apply original coordinates, including when a reviewer deselects spans."""
     import fitz
+    detected_spans = list(detected_spans)
+    if geometry is None:
+        result = extract_with_map(input_path)
+        if result is None:
+            raise RuntimeError("Could not re-extract PDF for redaction")
+        geometry = span_rectangles(result[1], detected_spans)
     doc = fitz.open(input_path)
     try:
-        # Group rectangles by page.
-        annotations: defaultdict[int, list[tuple[object, str]]] = defaultdict(list)
+        annotations = defaultdict(list)
         for span in detected_spans:
-            start = int(span.start)
-            end = int(span.end)
-            if start < 0 or end > len(coords) or start >= end:
-                continue
-            per_page: dict[int, list] = {}
-            for i in range(start, end):
-                c = coords[i]
-                if c.rect is None:
-                    continue
-                per_page.setdefault(c.page_index, []).append(c.rect)
-            for page_idx, rects in per_page.items():
-                for rect in _merge_rects_by_line(rects):
-                    annotations[page_idx].append((rect, span.placeholder))
+            for page_idx, rect in geometry[span.start, span.end]:
+                annotations[page_idx].append((rect, span.placeholder))
 
         jpeg_scan = _has_jpeg_images(doc, annotations.keys())
         for page_idx, annots in annotations.items():
+            jobs.check()
             page = doc[page_idx]
             for rect, placeholder in annots:
                 page.add_redact_annot(

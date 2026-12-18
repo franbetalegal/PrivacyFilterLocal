@@ -18,6 +18,7 @@
 ; Or use the helper:  packaging\windows\make_exe.ps1
 
 Unicode true
+!include "Sections.nsh"
 
 !ifndef VERSION
   !define VERSION "0.0.0"
@@ -50,14 +51,32 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "Privacy Filter - Local (portable, self-extracting)"
 VIAddVersionKey "LegalCopyright" "Apache-2.0"
 
+Page components
 Page instfiles
 
-Section "Privacy Filter"
+Section "Privacy Filter (castellano)" SEC_CORE
+  SectionIn RO
   SetOutPath "$INSTDIR"
 
+  ; Versions through 2.11 kept the dictionary and gold examples in app.
+  ; Same-volume rename either succeeds as a unit or stops before removal.
+  IfFileExists "$INSTDIR\app\data\*.*" 0 migrated
+  IfFileExists "$INSTDIR\data\*.*" migration_conflict
+  ClearErrors
+  Rename "$INSTDIR\app\data" "$INSTDIR\data"
+  IfErrors migration_conflict
+  Goto migrated
+migration_conflict:
+  MessageBox MB_ICONSTOP|MB_OK "No se pudo conservar app\data. Revise las carpetas data y app\data antes de actualizar." /SD IDOK
+  SetErrorLevel 1
+  Abort
+migrated:
   ; Remove the previous payload so stale files from an older version don't
   ; linger. model/ ner-models/ cache/ tmp/ logs/ live elsewhere under $INSTDIR
   ; and are preserved, so an update never re-downloads the ~4 GB of models.
+  ; Remove old libraries when switching editions. Only replace our runtime.
+  IfFileExists "$INSTDIR\Privacy Filter.vbs" 0 +2
+  RMDir /r "$INSTDIR\python"
   RMDir /r "$INSTDIR\app"
   RMDir /r "$INSTDIR\tesseract"
 
@@ -77,6 +96,27 @@ Section "Privacy Filter"
   File "${SRCDIR}\uninstall.bat"
   File "${SRCDIR}\Privacy Filter.vbs"
 
+SectionEnd
+
+Section "Catalán (recomendado para documentos bilingües)" SEC_CA
+SectionEnd
+
+Function .onInit
+  IfFileExists "$INSTDIR\spanish-only.flag" 0 done
+  !insertmacro UnselectSection ${SEC_CA}
+done:
+FunctionEnd
+
+Section -Launch
+  SectionGetFlags ${SEC_CA} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  IntCmp $0 0 spanish_only
+  Delete "$INSTDIR\spanish-only.flag"
+  Goto launch
+spanish_only:
+  FileOpen $0 "$INSTDIR\spanish-only.flag" w
+  FileClose $0
+launch:
   DetailPrint "Starting Privacy Filter..."
   ; Launch the hidden launcher via the .vbs; the installer window then closes.
   Exec '"$SYSDIR\wscript.exe" "$INSTDIR\Privacy Filter.vbs"'

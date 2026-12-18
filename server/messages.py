@@ -44,6 +44,10 @@ RESTORE_UNKNOWN_PLACEHOLDERS = "restore_unknown_placeholders"
 #: params: ``ext``
 UNSUPPORTED_FILE_TYPE = "unsupported_file_type"
 
+OCR_INCOMPLETE = "ocr_incomplete"
+VERIFICATION_OCR = "verification_ocr"
+REVIEW_MISMATCH = "review_mismatch"
+MARKDOWN_UNAVAILABLE = "markdown_unavailable"
 PDF_UNREADABLE = "pdf_unreadable"
 DOCX_UNREADABLE = "docx_unreadable"
 

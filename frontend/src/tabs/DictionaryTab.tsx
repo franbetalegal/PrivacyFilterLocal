@@ -31,22 +31,23 @@ export default function DictionaryTab() {
 
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  async function refresh() {
-    setLoading(true);
-    try {
-      const info = await getDictionary();
+  function refresh(active = () => true) {
+    return getDictionary().then((info) => {
+      if (!active()) return;
       setTerms(info.terms);
       setLabels(info.labels);
       setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
+    }).catch((e) => {
+      if (active()) setError(e instanceof Error ? e.message : String(e));
+    }).finally(() => {
+      if (active()) setLoading(false);
+    });
   }
 
   useEffect(() => {
-    refresh();
+    let active = true;
+    void refresh(() => active);
+    return () => { active = false; };
   }, []);
 
   async function onAdd() {

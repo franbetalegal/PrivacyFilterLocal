@@ -52,7 +52,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the test driver's own dependencies
-        run: pip install psutil requests pymupdf pillow
+        run: pip install psutil requests pymupdf pillow python-docx
 
       - name: Get the installer from this run
         if: inputs.artifact != ''
@@ -73,7 +73,11 @@ jobs:
       - name: Run the installer the way a user does
         shell: pwsh
         run: |
-          $exe = Get-ChildItem dl -Filter "PrivacyFilter-Setup-*.exe" | Select-Object -First 1
+          $exe = Get-ChildItem dl -Filter "PrivacyFilter-*.exe" | Select-Object -First 1
+          if ("${{ inputs.artifact }}") {
+            New-Item -ItemType Directory -Force dl\PrivacyFilter\app\data | Out-Null
+            Set-Content dl\PrivacyFilter\app\data\migration-test.txt "keep-me"
+          }
           # /S is NSIS's silent mode: same extraction, same launch of the
           # hidden launcher (.vbs -> launch.bat -> pythonw -m server.main).
           # Not -Wait: that waits for every descendant too, and the installer
@@ -85,6 +89,9 @@ jobs:
           $t.Stop()
           Write-Host "installer exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if ("${{ inputs.artifact }}" -and (Get-Content dl\PrivacyFilter\data\migration-test.txt) -ne "keep-me") {
+            throw "Data migration failed"
+          }
           $files = (Get-ChildItem dl\PrivacyFilter -Recurse -File -Force).Count
           $mb = [math]::Round((Get-ChildItem dl\PrivacyFilter -Recurse -File -Force |
                 Measure-Object Length -Sum).Sum / 1MB)
@@ -96,7 +103,11 @@ jobs:
 
       - name: Anonymise a synthetic scanned PDF through the installed app
         shell: pwsh
-        run: python smoke_e2e.py --port 7860 --budget-gb ${{ inputs.budget_gb }} --out e2e-report.json
+        run: |
+          python smoke_e2e.py --port 7860 --budget-gb ${{ inputs.budget_gb }} --out e2e-report.json --artifact "${{ inputs.artifact || 'published' }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bytes = (Get-ChildItem dl\PrivacyFilter -Recurse -File -Force | Measure-Object Length -Sum).Sum
+          Write-Host "After startup: $([math]::Round($bytes / 1MB)) MiB"
 
       - name: Report
         if: always()
@@ -116,7 +127,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: e2e-logs-${{ inputs.version || github.run_id }}
+          name: e2e-logs-${{ inputs.artifact || inputs.version }}-${{ github.run_id }}
           path: |
             install-stats.json
             e2e-report.json

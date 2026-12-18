@@ -166,6 +166,9 @@ def get_model():
             # a CUDA box with no triton installed — or any Apple Silicon Mac —
             # dies at the first forward pass with ModuleNotFoundError.
             # See privacy-filter/opf/_model/model.py:754.
+            if device == "cpu":
+                from server import attention
+                attention.install()
             triton_ok = device == "cuda" and _triton_available()
             if device != "cpu" and not triton_ok:
                 os.environ.setdefault("OPF_MOE_TRITON", "0")
@@ -341,10 +344,10 @@ def refresh_ner_models() -> None:
     Runs on every start, after the models are known to be present, and never
     blocks availability: not knowing about a new version is not a reason to
     keep anyone waiting. An install is atomic and validated before it replaces
-    anything (see :func:`server.ner_models.install`), and the loaded pipelines
-    are dropped afterwards so the running process picks the new version up.
+    anything (see :func:`server.ner_models.install`), and the running process
+    retains its loaded pipelines until the next start.
     """
-    from server import ner_es, ner_models
+    from server import ner_models
 
     try:
         table = ner_models._compatibility_table()
@@ -372,7 +375,8 @@ def refresh_ner_models() -> None:
         else:
             logger.warning("Keeping %s %s: %s", name, current, message)
     if upgraded:
-        ner_es.reload()
+        # Keep the warmed pipelines intact while requests may be using them.
+        logger.info("Updated NER models will be used at next startup.")
 
 
 def warm_up() -> None:
@@ -513,6 +517,7 @@ def status() -> dict:
         parts["opf"]["available"]
         and not parts["opf"]["downloading"]
         and parts["ner"]["available"]
+        and parts["ner"]["loaded"] == len(parts["ner"]["models"])
         and not parts["ner"]["installing"]
         and parts["opf"]["error"] is None
         and parts["ner"]["error"] is None
@@ -622,6 +627,11 @@ def _redact_sync(text: str, mode: str = DEFAULT_MODE):
     from opf._api import DecodeOptions
     from server import pipeline
 
+    from server import ner_es, ner_models
+
+    ner_es._load()
+    if not ner_models.MODEL_NAMES or ner_es.loaded_model_count() != len(ner_models.MODEL_NAMES):
+        raise RuntimeError("One or more configured name detectors failed to load")
     model = get_model()
     calib = calibration_path_for(mode)
     decode_options = (

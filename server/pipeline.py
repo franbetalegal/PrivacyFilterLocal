@@ -130,6 +130,28 @@ def _resolve_overlaps(spans: list[_RawSpan]) -> list[_RawSpan]:
     return kept
 
 
+def _join_split_names(text, spans):
+    """Rescue an ambiguous surname between two parts of one announced name."""
+    joined = []
+    for span in spans:
+        if joined and _friendly(span.label) == "NOMBRE":
+            prev = joined[-1]
+            gap = text[prev.end:span.start]
+            if (prev.source != "det" and span.source != "det"
+                    and _friendly(prev.label) == "NOMBRE"
+                    and prev.text.isalpha() and span.text.isalpha()
+                    and "\n" not in gap and gap.startswith(" ") and gap.endswith(" ")
+                    and gap.strip().isalpha() and gap.strip().istitle()
+                    and gap.strip().lower() in ner_es.NEVER_IN_NAME
+                    and ner_es.has_person_trigger(text[max(0, prev.start - ner_es._CONTEXT_CHARS):prev.start])
+                    and not ner_es._looks_like_legal_entity(text[prev.start:span.end].split())):
+                joined[-1] = _RawSpan(prev.start, span.end, prev.label,
+                                      text[prev.start:span.end], prev.source, prev.score)
+                continue
+        joined.append(span)
+    return joined
+
+
 def _assign_placeholders(spans: list[_RawSpan]) -> dict[str, str]:
     """Assign ``[LABEL_N]`` — one token per unique entity value in the doc."""
     counters: dict[str, int] = {}
@@ -290,7 +312,7 @@ def _opf_raw_spans(opf_spans: tuple, mode: str, document: str = "") -> list[_Raw
         text, start, end = s.text, s.start, s.end
         # Text preceding the span, so the filter can tell "El compareciente
         # Nicomedes Banco Salcedo" from contract boilerplate.
-        context = document[:start] if document else ""
+        context = document[max(0, start - ner_es._CONTEXT_CHARS):start]
         # Numeric-reference guard applies to *addresses* only, regardless of
         # mode: an "address" that is purely digits+dots (e.g. article 753.1
         # LEC) is a reference to a law, never a physical address.
@@ -379,7 +401,7 @@ def merge_and_redact(
         + _deterministic_raw_spans(text)
         + _ner_raw_spans(text, mode)
     )
-    merged = _resolve_overlaps(combined)
+    merged = _join_split_names(text, _resolve_overlaps(combined))
     tokens = _assign_placeholders(merged)
     redacted_text, detected = _build_output(text, merged, tokens)
 

@@ -21,6 +21,7 @@
 #>
 param(
     [string]$Version,
+    [switch]$Basic,
     [switch]$Build
 )
 
@@ -29,6 +30,7 @@ $ErrorActionPreference = "Stop"
 # packaging\windows -> packaging -> repo root
 $repo     = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $portable = Join-Path $repo "portable-build"
+if ($Basic) { $portable = Join-Path $repo "portable-basic" }
 $nsi      = Join-Path $PSScriptRoot "installer.nsi"
 $distDir  = Join-Path $repo "dist"
 
@@ -38,7 +40,7 @@ if (-not $Version) {
 
 if ($Build) {
     Write-Host "Building portable package..." -ForegroundColor Cyan
-    & (Join-Path $repo "build_portable.ps1") -RebuildFrontend
+    & (Join-Path $repo "build_portable.ps1") -Basic:$Basic -RebuildFrontend
     if ($LASTEXITCODE -ne 0) { throw "build_portable.ps1 failed (exit $LASTEXITCODE)" }
 }
 
@@ -59,7 +61,8 @@ if (-not $makensis) {
 }
 
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-$outFile = Join-Path $distDir "PrivacyFilter-Setup-v$Version.exe"
+$prefix = if ($Basic) { "PrivacyFilter-Basic-Setup" } else { "PrivacyFilter-Setup" }
+$outFile = Join-Path $distDir "$prefix-v$Version.exe"
 
 Write-Host "Building $outFile with NSIS ($makensis)..." -ForegroundColor Cyan
 # Inner-quote path defines so values with spaces survive makensis re-parsing.

@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from server import downloads, inference, jobs, redaction
-from server import messages
+from server import markdown_export, messages, pdf_ops, pdf_review, verify
 
 logger = logging.getLogger("privacy_filter")
 
@@ -119,6 +119,7 @@ def _register_markdown_export(
     *,
     original_filename: str,
     fallback_text: str | None,
+    scanned: bool = False,
 ) -> tuple[str | None, str | None]:
     """Produce the ``.md`` for the redacted output and expose it for download.
 
@@ -127,14 +128,15 @@ def _register_markdown_export(
     failure). Never raises: this is opt-in and secondary to the primary output,
     which is already downloadable at this point.
     """
-    from server import markdown_export
+    if not markdown_export.available():
+        return None, None
 
     try:
-        markdown = markdown_export.to_markdown(
+        markdown = fallback_text if scanned and fallback_text else markdown_export.to_markdown(
             source_path, ext, fallback_text=fallback_text,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Markdown export failed for %s: %s", original_filename, exc)
+        logger.warning("Markdown export failed (%s)", type(exc).__name__)
         return None, None
 
     if not markdown.strip():
@@ -181,12 +183,16 @@ async def _fallback_redacted_text(
         return None
     if not text:
         return None
-    # Substitute in reverse offset order so earlier substitutions don't shift
-    # the offsets of later spans.
-    result = text
-    for span in sorted(spans, key=lambda s: s.start, reverse=True):
-        result = result[: span.start] + span.placeholder + result[span.end :]
-    return result
+    # Never export a plain-text fallback if a fresh OCR pass shifted offsets.
+    parts = []
+    cursor = 0
+    for span in sorted(spans, key=lambda s: s.start):
+        if not cursor <= span.start < span.end <= len(text) or text[span.start:span.end] != span.text:
+            return None
+        parts.extend((text[cursor:span.start], span.placeholder))
+        cursor = span.end
+    parts.append(text[cursor:])
+    return "".join(parts)
 
 
 @router.get("/api/version")
@@ -204,7 +210,8 @@ def api_health() -> dict:
     Carries ``instance`` so the client can tell a restart apart from a server
     that never went away.
     """
-    return {**inference.status(), "instance": INSTANCE_ID}
+    return {**inference.status(), "instance": INSTANCE_ID,
+            "markdown_available": markdown_export.available()}
 
 
 @router.post("/api/redact")
@@ -238,13 +245,16 @@ async def api_redact(req: RedactRequest, request: Request) -> dict:
 async def api_redact_file(
     request: Request,
     file: UploadFile = File(...),
-    mode: str = "balanced",
+    mode: str = Form("balanced"),
+    review: bool = Form(False),
+    verify_ocr: bool = Form(False),
     also_markdown: str = Form("false"),
 ) -> dict:
     """Detect PII in an uploaded file; see :func:`_redact_file`."""
     async with _cancel_on_disconnect(request):
         try:
-            return await _redact_file(request, file, mode, also_markdown)
+            return await _redact_file(request, file, request.query_params.get("mode", mode),
+                                      also_markdown, review, verify_ocr)
         except jobs.Cancelled:
             logger.info("redact-file cancelled; work stopped early")
             return {"cancelled": True}
@@ -255,6 +265,8 @@ async def _redact_file(
     file: UploadFile,
     mode: str,
     also_markdown: str,
+    review: bool,
+    verify_ocr: bool,
 ) -> dict:
     """Detect PII in an uploaded file.
 
@@ -282,21 +294,23 @@ async def _redact_file(
     fd, in_path = tempfile.mkstemp(suffix=ext, prefix="upload_")
     try:
         with os.fdopen(fd, "wb") as fh:
-            fh.write(await file.read())
+            while chunk := await file.read(1024 * 1024):
+                fh.write(chunk)
 
         t_extract_start = time.time()
         # Offload to the inference pool: extraction is CPU-bound and on a
         # scanned file runs for minutes, which would otherwise block the
         # asyncio loop — stalling /api/health polling and the cancellation
         # check below.
+        plan = review_token = None
         if ext == ".pdf":
-            text = await inference.run_blocking(
-                redaction.extract_text_from_pdf, in_path)
-            if text is None:
+            extracted = await inference.run_blocking(pdf_ops.extract_with_map, in_path)
+            if extracted is None:
                 raise HTTPException(
                     status_code=422,
                     detail=messages.message(messages.PDF_UNREADABLE),
                 )
+            text, coords = extracted
         elif ext == ".docx":
             text = await inference.run_blocking(
                 redaction.extract_text_from_docx, in_path)
@@ -309,8 +323,8 @@ async def _redact_file(
             text = Path(in_path).read_text(encoding="utf-8", errors="replace")
         t_extract = time.time() - t_extract_start
         logger.info(
-            "TIMING extract=%.2fs (%d chars) file=%s",
-            t_extract, len(text), Path(file.filename).name,
+            "TIMING extract=%.2fs (%d chars) type=%s",
+            t_extract, len(text), ext,
         )
 
         start = time.time()
@@ -337,12 +351,14 @@ async def _redact_file(
         # is skipped (plain-text upload, or a document with no detections).
         t_redact = 0.0
         t_verify = 0.0
-        verified = False
+        verified = used_ocr = False
+        if ext == ".pdf":
+            plan = await inference.run_blocking(pdf_review.prepare, coords, spans)
         if spans and ext in DOC_EXTS:
             t_redact_start = time.time()
             if ext == ".pdf":
                 out_path = await inference.run_blocking(
-                    redaction.redact_pdf, in_path, spans
+                    redaction.redact_pdf, in_path, spans, plan.geometry
                 )
             else:
                 out_path = await inference.run_blocking(
@@ -351,29 +367,17 @@ async def _redact_file(
             t_redact = time.time() - t_redact_start
             logger.info("TIMING redact=%.2fs", t_redact)
             # Post-redaction: verify no original PII survived in the output.
-            from server import verify
             t_verify_start = time.time()
-            verified = await inference.run_blocking(
-                verify.can_verify, out_path, ext
+            leaked, verified, used_ocr = await inference.run_blocking(
+                verify.inspect_output, out_path, ext, spans,
+                plan.scanned if plan else (), verify_ocr,
             )
-            if verified:
-                leaked = await inference.run_blocking(
-                    verify.find_leaks, out_path, ext, spans
-                )
-            else:
-                logger.warning(
-                    "Leak verification is blind on %s: the redacted output has "
-                    "no text layer (scanned source), so surviving PII inside "
-                    "the page image cannot be detected.",
-                    Path(file.filename).name,
-                )
             t_verify = time.time() - t_verify_start
             logger.info("TIMING verify=%.2fs verified=%s", t_verify, verified)
             if leaked:
-                logger.warning(
-                    "Redaction verification: %d PII string(s) leaked in %s: %r",
-                    len(leaked), Path(file.filename).name, leaked[:5],
-                )
+                logger.warning("Redaction verification found %d residual values", len(leaked))
+            if review and plan:
+                review_token = await inference.run_blocking(pdf_review.register, in_path, plan)
             # Keep the original name with an _ANONIMIZED tag so the user can
             # tell the redacted copy apart without renaming it.
             download_name = f"{Path(file.filename).stem}_ANONIMIZED{ext}"
@@ -389,22 +393,13 @@ async def _redact_file(
                     ext,
                     original_filename=Path(file.filename).name,
                     fallback_text=result.redacted_text,
+                    scanned=bool(plan and plan.scanned),
                 )
 
         payload = result.to_dict()
-        warnings: list[dict] = []
+        warnings = _warnings(leaked, verified, used_ocr, plan, bool(download_token))
         if payload.get("warning"):
             warnings.append(messages.message(messages.TOKENIZER_DECODE_MISMATCH))
-        if leaked:
-            warnings.append(
-                messages.message(messages.LEAK_DETECTED, count=len(leaked))
-            )
-        elif download_token and not verified:
-            # Never let an empty leak list read as "verified clean" when the
-            # check could not see the page content at all.
-            warnings.append(
-                messages.message(messages.VERIFICATION_UNAVAILABLE_SCANNED)
-            )
         total = time.time() - t_total_start
         logger.info(
             "TIMING total=%.2fs (extract=%.2f detect=%.2f redact=%.2f verify=%.2f)",
@@ -426,6 +421,7 @@ async def _redact_file(
                 "total": round(total, 3),
             },
             "verified": verified,
+            "review_token": review_token,
             "download_token": download_token,
             "download_name": download_name,
             "markdown_token": markdown_token,
@@ -435,9 +431,28 @@ async def _redact_file(
     finally:
         # Drop the per-request extraction cache so PII text doesn't linger
         # in the process address space longer than needed.
-        from server import pdf_ops
         pdf_ops.clear_extract_cache()
         downloads.safe_unlink(in_path)
+
+
+def _warnings(leaked, verified, used_ocr, plan, has_output=True):
+    warnings = []
+    if leaked:
+        warnings.append(messages.message(messages.LEAK_DETECTED, count=len(leaked)))
+    if plan and plan.unreadable:
+        warnings.append(messages.message(messages.OCR_INCOMPLETE,
+                                         pages=[p + 1 for p in sorted(plan.unreadable)]))
+    if has_output and not verified:
+        warnings.append(messages.message(messages.VERIFICATION_UNAVAILABLE_SCANNED))
+    elif used_ocr:
+        warnings.append(messages.message(messages.VERIFICATION_OCR))
+    return warnings
+
+
+@router.post("/api/review/discard")
+def discard_review(token: str = Form(...)):
+    pdf_review.discard(token)
+    return {"ok": True}
 
 
 @router.post("/api/redact-file/apply")
@@ -446,13 +461,15 @@ async def api_redact_file_apply(
     file: UploadFile = File(...),
     spans_json: str = Form(...),
     save_example: str = Form("false"),
+    review_token: str = Form(""),
+    verify_ocr: bool = Form(False),
     also_markdown: str = Form("false"),
 ) -> dict:
     """Re-apply a curated span list; see :func:`_redact_file_apply`."""
     async with _cancel_on_disconnect(request):
         try:
             return await _redact_file_apply(
-                request, file, spans_json, save_example, also_markdown
+                request, file, spans_json, save_example, also_markdown, review_token, verify_ocr
             )
         except jobs.Cancelled:
             logger.info("redact-file/apply cancelled; work stopped early")
@@ -465,6 +482,8 @@ async def _redact_file_apply(
     spans_json: str,
     save_example: str,
     also_markdown: str,
+    review_token: str,
+    verify_ocr: bool,
 ) -> dict:
     """Re-apply a user-curated span list to a re-uploaded document.
 
@@ -477,8 +496,7 @@ async def _redact_file_apply(
 
     ``spans_json`` is a JSON array whose entries mirror ``DetectedSpan``:
     ``{"start": int, "end": int, "text": str, "placeholder": str,
-    "label": str}``. Only ``text`` and ``placeholder`` are used by the DOCX
-    path; the PDF path also needs ``start``/``end`` for offset-based redaction.
+    "label": str}``. Both renderers use offsets for per-occurrence review.
     """
     ext = Path(file.filename or "").suffix.lower()
     if ext not in DOC_EXTS:
@@ -490,36 +508,52 @@ async def _redact_file_apply(
         raw_spans = json.loads(spans_json)
         if not isinstance(raw_spans, list):
             raise ValueError("spans_json must be a JSON array")
-    except (json.JSONDecodeError, ValueError) as exc:
+        spans = [_SpanFromClient(**s) for s in raw_spans]
+        if any(not isinstance(s.start, int) or not isinstance(s.end, int)
+               or not all(isinstance(v, str) for v in (s.text, s.label, s.placeholder))
+               for s in spans):
+            raise ValueError("Invalid span fields")
+    except (TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=400,
             detail=messages.message(messages.INVALID_SPANS_JSON, error=str(exc)),
         )
 
-    spans = [_SpanFromClient(**s) for s in raw_spans]
-
     t_total_start = time.time()
     fd, in_path = tempfile.mkstemp(suffix=ext, prefix="apply_")
     try:
         with os.fdopen(fd, "wb") as fh:
-            fh.write(await file.read())
+            while chunk := await file.read(1024 * 1024):
+                fh.write(chunk)
         if await request.is_disconnected():
             return {"cancelled": True}
+        plan = None
+        if ext == ".pdf" and spans:
+            if review_token:
+                plan = await inference.run_blocking(pdf_review.lookup, review_token, in_path, spans)
+            if plan is None:
+                extracted = await inference.run_blocking(pdf_ops.extract_with_map, in_path)
+                if extracted is None:
+                    raise HTTPException(422, detail=messages.message(messages.PDF_UNREADABLE))
+                if any(extracted[0][s.start:s.end] != s.text or s.start < 0
+                       or s.end > len(extracted[0]) or s.end <= s.start for s in spans):
+                    raise HTTPException(422, detail=messages.message(messages.REVIEW_MISMATCH))
+                plan = await inference.run_blocking(pdf_review.prepare, extracted[1], spans)
         if not spans:
             # Nothing to redact — return the input as-is under a new token so
             # the caller still gets a downloadable copy.
             out_path = _copy_to_temp(in_path, ext)
         elif ext == ".pdf":
             out_path = await inference.run_blocking(
-                redaction.redact_pdf, in_path, spans
+                redaction.redact_pdf, in_path, spans, plan.geometry
             )
         else:
             out_path = await inference.run_blocking(
-                redaction.redact_docx, in_path, spans
+                redaction.redact_docx, in_path, spans, True
             )
-        from server import verify
-        leaked = await inference.run_blocking(
-            verify.find_leaks, out_path, ext, spans
+        leaked, verified, used_ocr = await inference.run_blocking(
+            verify.inspect_output, out_path, ext, spans,
+            plan.scanned if plan else (), verify_ocr,
         )
         download_name = f"{Path(file.filename).stem}_ANONIMIZED{ext}"
         download_token = downloads.register(out_path, download_name)
@@ -529,20 +563,17 @@ async def _redact_file_apply(
         # spans to the freshly re-extracted plain text.
         markdown_token = None
         markdown_name = None
-        if _bool_form(also_markdown):
+        if _bool_form(also_markdown) and markdown_export.available():
             fallback = await _fallback_redacted_text(in_path, ext, spans)
             markdown_token, markdown_name = _register_markdown_export(
                 out_path,
                 ext,
                 original_filename=Path(file.filename).name,
                 fallback_text=fallback,
+                scanned=bool(plan and plan.scanned),
             )
 
-        warnings: list[dict] = []
-        if leaked:
-            warnings.append(
-                messages.message(messages.LEAK_DETECTED, count=len(leaked))
-            )
+        warnings = _warnings(leaked, verified, used_ocr, plan)
 
         # Optionally keep the reviewer's curated spans as a gold-set example
         # (Phase 7). We re-extract the plain text so the stored offsets match
@@ -573,13 +604,13 @@ async def _redact_file_apply(
             "markdown_token": markdown_token,
             "markdown_name": markdown_name,
             "applied_span_count": len(spans),
+            "verified": verified,
             "leaked_pii_count": len(leaked),
             "warnings": warnings,
             "elapsed": round(time.time() - t_total_start, 3),
             "captured": captured,
         }
     finally:
-        from server import pdf_ops
         pdf_ops.clear_extract_cache()
         downloads.safe_unlink(in_path)
 

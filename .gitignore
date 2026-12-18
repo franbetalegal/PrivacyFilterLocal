@@ -53,6 +53,7 @@ npm-debug.log*
 
 # Portable build output + runtime logs
 portable-build/
+portable-basic/
 logs/
 
 # Agent skills (local-only, synced via opencode, not part of the repo)

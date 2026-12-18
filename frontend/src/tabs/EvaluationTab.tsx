@@ -29,7 +29,13 @@ export default function EvaluationTab() {
   }
 
   useEffect(() => {
-    refreshStats();
+    let active = true;
+    getDatasetStats().then((value) => {
+      if (active) setStats(value);
+    }).catch((e) => {
+      if (active) setError(e instanceof Error ? e.message : String(e));
+    });
+    return () => { active = false; };
   }, []);
 
   async function onRun() {
@@ -115,9 +121,14 @@ export default function EvaluationTab() {
           <p className="muted">
             {report.examples} ejemplo(s) · {report.gold_spans} entidad(es) de
             referencia · {report.pred_spans} detectada(s) · modo {report.mode}.
-            Coincidencia por solapamiento; con límites exactos:{" "}
-            {pct(report.exact.f1)} de F1.
+            La cobertura cuenta coincidencias parciales. Con límites exactos,
+            el F1 es del {pct(report.exact.f1)}.
           </p>
+          {report.overall.fully_covered != null && (
+            <p className={report.overall.fully_covered < report.gold_spans ? "warning" : "muted"}>
+              Se ocultaron por completo {report.overall.fully_covered} de {report.gold_spans} datos de referencia.
+            </p>
+          )}
 
           <table className="dict-table">
             <thead>
@@ -161,8 +172,7 @@ export default function EvaluationTab() {
             </div>
           ) : (
             <p className="notice">
-              Sin fugas: ningún dato personal de referencia sobrevivió a la
-              anonimización.
+              Ningún valor completo de referencia sigue en el texto. Revise las coincidencias parciales.
             </p>
           )}
         </div>

@@ -40,6 +40,7 @@ export interface StageTimings {
 }
 
 export interface RedactFileResult {
+  review_token?: string | null;
   detected_spans: DetectedSpan[];
   summary?: Record<string, unknown>;
   warnings?: MessageRef[];
@@ -187,6 +188,7 @@ export interface HealthComponents {
 }
 
 export interface Health {
+  markdown_available?: boolean;
   model_loaded: boolean;
   loading: boolean;
   downloading: boolean;
@@ -241,10 +243,14 @@ export async function redactFile(
   mode: Mode = "balanced",
   signal?: AbortSignal,
   alsoMarkdown = false,
+  review = false,
+  verifyOcr = false,
 ): Promise<RedactFileResult> {
   const form = new FormData();
   form.append("file", file);
   form.append("mode", mode);
+  if (review) form.append("review", "true");
+  if (verifyOcr) form.append("verify_ocr", "true");
   if (alsoMarkdown) form.append("also_markdown", "true");
   return jsonOrThrow(
     await apiFetch("/api/redact-file", { method: "POST", body: form, signal }),
@@ -261,10 +267,14 @@ export async function applyRedaction(
   signal?: AbortSignal,
   saveExample = false,
   alsoMarkdown = false,
+  reviewToken?: string | null,
+  verifyOcr = false,
 ): Promise<ApplyRedactionResult> {
   const form = new FormData();
   form.append("file", file);
   form.append("spans_json", JSON.stringify(spans));
+  if (reviewToken) form.append("review_token", reviewToken);
+  if (verifyOcr) form.append("verify_ocr", "true");
   form.append("save_example", saveExample ? "true" : "false");
   if (alsoMarkdown) form.append("also_markdown", "true");
   return jsonOrThrow(
@@ -274,6 +284,12 @@ export async function applyRedaction(
       signal,
     }),
   );
+}
+
+export function discardReview(token: string) {
+  const body = new URLSearchParams({ token });
+  void fetch("/api/review/discard", { method: "POST", body, keepalive: true })
+    .catch(() => undefined); // Server also expires abandoned reviews.
 }
 
 /** True if the error is a fetch abort (user pressed Cancel). */
@@ -427,6 +443,7 @@ export interface LabelMetrics {
 }
 
 export interface OverallMetrics {
+  fully_covered?: number;
   precision: number;
   recall: number;
   f1: number;

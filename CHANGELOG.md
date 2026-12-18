@@ -5,6 +5,47 @@ All notable changes to Privacy Filter Local will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.0] - 2026-12-18
+
+### Added
+- Windows Basic and Full installers use the same local detectors. Basic
+  omits Markdown conversion. Both enable Spanish and Catalan by default.
+  The installer offers a Spanish-only option for monolingual use.
+- Optional OCR of the anonymised PDF checks raster content for residual
+  detected values. Warnings distinguish unreadable pages, partial checks
+  and checks that used OCR.
+- The evaluation view reports how many annotated values were fully covered.
+  Release checks exercise all three modes on the synthetic corpus, with
+  full character coverage required on both Windows editions.
+
+### Changed
+- Batch language-routed spaCy views, reuse exact repeats within each batch
+  and skip redundant components of the independent Spanish/Catalan NER models.
+  Check every configured pipeline loaded successfully before serving.
+- Review of a scanned PDF reuses short-lived rectangle plans for the same
+  file and OCR settings. Original text is discarded at request teardown.
+- Word redaction walks containers once, edits only affected text nodes and
+  supports selecting individual occurrences. Shared headers, split runs and
+  names spanning paragraphs retain surrounding content.
+- Windows packages omit regenerable bytecode. The launcher stores user data
+  outside the replaced code tree. The installer moves legacy app/data first
+  and stops if both directories exist.
+
+### Fixed
+- A digital footer over a scanned image no longer suppresses OCR. Check
+  searchable pages even when other pages cannot be verified automatically.
+- Detect ambiguous names with court roles and rejoin previously split
+  surnames. Count each gold annotation once when computing recall.
+- Honour the file form's selected operating mode. Earlier versions silently
+  used balanced mode unless the mode was supplied in the query string.
+- Omit filenames and residual values from redaction timing and verification
+  logs. Diagnostics now contain only structured status data. Existing logs
+  are left in place and should be treated as confidential.
+
+### Experimental
+- CPU attention in 32-token tiles is opt-in. The offline INT8 simulation
+  checks detection quality without changing the saved model.
+
 ## [2.11.0] - 2026-12-09
 
 ### Added

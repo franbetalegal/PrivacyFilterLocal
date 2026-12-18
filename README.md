@@ -55,10 +55,20 @@ Grab the latest build from the
 [Releases page](https://github.com/franbetalegal/PrivacyFilterLocal/releases).
 
 ### Windows
-1. Download **`PrivacyFilter-Setup-vX.Y.Z.exe`**.
-2. Put it in a folder of its own and double-click it.
-3. It extracts the app into a **`PrivacyFilter`** subfolder next to the `.exe`
-   and opens automatically in your browser.
+1. Choose **`PrivacyFilter-Setup-vX.Y.Z.exe`** for Full, including Markdown
+   conversion, or **`PrivacyFilter-Basic-Setup-vX.Y.Z.exe`** for Basic.
+   Both use the same detection, OCR, redaction and restoration code.
+2. Place the installer in its own folder and double-click. Keep Catalan
+   selected for bilingual documents. Deselecting it saves the initial
+   Catalan name model download and can miss names in Catalan. Existing model
+   files are retained. OCR languages are independent of this option.
+3. The app extracts to `PrivacyFilter` next to the executable and opens in
+   your browser. Quit the running app before changing editions or updating.
+
+User data lives in `PrivacyFilter/data`. Updates move the previous
+`app/data` directory first. If both directories exist, setup stops so you
+can back them up and reconcile the contents without overwriting either one.
+Back up this data before deleting the entire installation folder.
 
 > Nothing else has to be installed: the package carries its own Python and its
 > own Tesseract, so OCR of scanned PDFs works out of the box. The first run
@@ -72,7 +82,8 @@ Grab the latest build from the
 - **Stop**: the **Quit** button in the UI (the server keeps running if you only
   close the browser tab).
 - **Something wrong?** Use **Diagnostics** in the UI to download a support bundle.
-  On Windows you can also run `start.bat` to see the server in a console. Logs live
+  The ZIP contains structured component status only. Keep older local logs
+  confidential. On Windows you can also run `start.bat` to see the server in a console. Logs live
   under `logs/privacy-filter.log` inside the app folder.
 
 Everything (models, caches, temp, logs) stays inside the app folder and the
@@ -110,14 +121,14 @@ Wrap that folder into the single self-extracting `.exe`:
 ```powershell
 .\packaging\windows\make_exe.ps1            # -> dist\PrivacyFilter-Setup-vX.Y.Z.exe
 .\packaging\windows\make_exe.ps1 -Build     # build the portable folder first
+.\packaging\windows\make_exe.ps1 -Build -Basic  # portable-basic/ and Basic installer
 ```
 
 (needs [NSIS](https://nsis.sourceforge.io): `choco install nsis`).
 
 **Releases are automated:** pushing a `vX.Y.Z` tag triggers
-`.github/workflows/release.yml`, which builds the Windows `.exe`, runs the
-name and OCR smoke checks on Windows, and attaches the `.exe` to the GitHub
-Release. Manual builds are only for local
+`.github/workflows/release.yml`, which builds both installers and runs
+the Windows installation, migration, OCR and quality checks before release. Manual builds are only for local
 testing.
 
 ## Develop
@@ -166,7 +177,7 @@ adds two local layers tuned for Spanish/Catalan legal documents:
    at its other occurrences too, which is how the copy on the signature page —
    where nothing announces it — stops shipping the credential.
 2. **Statistical NER** (`server/ner_es.py`) — spaCy models for person and
-   location. Multiple language models load in parallel; the text is split into
+   location. Views are grouped by model in bounded batches. Text is split into
    paragraph blocks and each block is routed to the model that matches its
    detected language, so a Spanish model never tags Catalan common words as
    names (and vice versa) in a bilingual document.
@@ -191,6 +202,21 @@ adds two local layers tuned for Spanish/Catalan legal documents:
 `server/pipeline.py` merges the three sources (deterministic > opf > NER on
 overlap) and applies the consistent pseudonymisation.
 
+### PDF review and verification
+
+Scanned pages and large images with a sparse text overlay are read with OCR.
+The digital text remains searchable. A partial verification warning means
+parts of the output could not be checked. The optional OCR check reads the
+output again and searches for the original detected strings. Review the
+images manually because OCR can miss or misread a word.
+
+For a single-file review the browser holds a random token for up to ten
+minutes. The server retains only geometry, page indices, offsets and a
+digest tied to file contents and OCR configuration, with at most four plans
+and 20,000 rectangles per plan. Replacing the document releases the plan.
+If it expires or the selection includes new offsets, extraction runs again.
+Saving a labelled example or regenerating Markdown may also need fresh text.
+
 ### The NER models
 
 They are **not** a pip dependency and are not bundled in any build: they are
@@ -198,7 +224,8 @@ They are **not** a pip dependency and are not bundled in any build: they are
 on first run, exactly like the opf checkpoint, and validates each one by
 opening it before it replaces anything. On every start the app re-checks
 spaCy's own compatibility table (`spacy.about.__compatibility__`) and installs
-a newer compatible version if one has been published.
+a newer compatible version if one has been published. Already loaded models
+remain active until the next start.
 
 The startup preflight (`server/inference.run_preflight`) keeps the app
 unavailable until they are installed, `/api/health` reports the state of every
@@ -242,7 +269,8 @@ installs them itself and will not serve a document until they are in place.
 | `PF_REDACT_ALL_DATES` | `0` | Redact every date instead of only dates of birth. Off by default: an acquisition or transmission date is what a tax computation rests on |
 | `PF_OCR_LANG` | `spa+cat+eng` | Tesseract languages. The builds ship data for exactly these three |
 | `PF_TESSDATA_DIR` | *(set by the launchers)* | Language data for the bundled Tesseract; the app exports it as `TESSDATA_PREFIX`. Unset means a system install resolves its own |
-| `PF_OCR_DPI` | `300` | Rasterisation DPI for scanned pages |
+| `PF_TILED_ATTENTION` | `0` | Experimental CPU local attention. Enable with `1` for benchmarking. |
+| `PF_OCR_DPI` | `200` | Rasterisation DPI for scanned pages |
 | `PF_RESERVED_CORES` | `2` | CPU cores always kept free for the host |
 | `PF_MAX_WORKERS` | *(unset)* | Optional hard cap on worker processes/threads |
 
@@ -281,8 +309,8 @@ Measured per stage on Apple Silicon (M1, 6 worker cores). Model inference
 dominates and is **memory-bandwidth-bound**, not compute-bound — verified by
 four independent experiments: more torch threads plateau at ~1.4× and then
 regress, converting the model to fp32 is 0.76×, a grouped `bmm` in the MoE is
-0.7×, and 2–4 worker *processes* are 0.45×/0.32×. Around 1 800 chars/s is this
-machine's ceiling; a faster result needs a GPU, not different code.
+0.7×, and 2–4 worker *processes* are 0.45×/0.32×. These historical numbers predate batched NER and the optional attention
+implementation. Measure each workload on the target machine.
 
 | Stage | Share | Notes |
 |-------|-------|-------|
@@ -342,6 +370,16 @@ PrivacyFilterLocal/
 └── portable-build/         # Generated portable package (git-ignored)
 ```
 
+## Release checks
+
+Run `python smoke_quality.py` in a development environment with local
+OPF, the tokenizer vocabulary and both language models. It uses only the
+synthetic fixtures and an empty dictionary. It checks every annotated
+character in all three modes, residual text, false positives and exact
+boundaries. `python smoke_quality.py --simulate-int8` evaluates rounding
+expert matrices in memory and estimates their compressed size. The installed
+model is unchanged and the simulation does not measure INT8 inference speed.
+
 ## Updating
 
 - **PII model**: the **Update model** button (Info tab) downloads the latest
@@ -353,7 +391,7 @@ PrivacyFilterLocal/
   macOS and Linux it downloads that platform's archive and unpacks it over the
   install, keeping the models, caches and virtualenv; in a git checkout it
   pulls. Windows installs are replaced by re-running the installer, which
-  leaves the runtime folders (`model/`, `ner-models/`, `cache/`, `logs/`)
+  leaves the runtime folders (`data/`, `model/`, `ner-models/`, `cache/`, `logs/`)
   alone. Either way the pinned dependencies are reinstalled afterwards, and an
   update whose reinstall fails is reported as failed rather than as a
   successful update with a footnote.

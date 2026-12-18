@@ -40,16 +40,25 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
+      - uses: actions/checkout@v5
       - id: v
         shell: bash
+        env:
+          REQUESTED: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          fi
+          version="${REQUESTED:-${GITHUB_REF_NAME#v}}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" == "$(tr -d '\r\n' < VERSION)" ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   windows:
+    strategy:
+      matrix:
+        include:
+          - artifact: windows-exe
+            option: ""
+          - artifact: windows-basic
+            option: "-Basic"
     needs: version
     runs-on: windows-latest
     steps:
@@ -62,19 +71,20 @@ jobs:
         run: choco install nsis -y --no-progress
       - name: Build portable package
         shell: powershell
-        run: .\build_portable.ps1 -RebuildFrontend
+        run: .\build_portable.ps1 -RebuildFrontend ${{ matrix.option }}
       - name: Build self-extracting .exe
         shell: powershell
-        run: .\packaging\windows\make_exe.ps1 -Version ${{ needs.version.outputs.version }}
+        run: .\packaging\windows\make_exe.ps1 ${{ matrix.option }} -Version ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v6
         with:
-          name: windows-exe
+          name: ${{ matrix.artifact }}
           path: dist/*.exe
           if-no-files-found: error
       # Uploaded on its own because the release artifact is a self-extracting
       # installer: the smoke job cannot look inside it, and running the OCR
       # check against some other Tesseract would prove nothing.
       - uses: actions/upload-artifact@v6
+        if: matrix.artifact == 'windows-exe'
         with:
           name: windows-tesseract
           path: portable-build/tesseract
@@ -123,10 +133,13 @@ jobs:
   # Installs the .exe just built on a clean Windows runner and anonymises a
   # synthetic scanned PDF through it, before anything is published.
   e2e:
+    strategy:
+      matrix:
+        artifact: [windows-exe, windows-basic]
     needs: windows
     uses: ./.github/workflows/windows-e2e.yml
     with:
-      artifact: windows-exe
+      artifact: ${{ matrix.artifact }}
 
   release:
     needs: [version, windows, smoke, e2e]
@@ -137,6 +150,10 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           name: windows-exe
+          path: artifacts/windows-exe
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-basic
           path: artifacts/windows-exe
       - name: Build release notes
         shell: bash
@@ -152,7 +169,8 @@ jobs:
           {
             echo ""
             echo "## Downloads"
-            echo "- **Windows:** \`PrivacyFilter-Setup-v${VER}.exe\` — double-click; it extracts into a \`PrivacyFilter\` folder next to the .exe and starts automatically. The first run downloads the model (~2.7 GB) and loads it before the app opens."
+            echo "- **Windows:** \`PrivacyFilter-Setup-v${VER}.exe\` — double-click; it extracts into a \`PrivacyFilter\` folder next to the .exe and starts automatically. The first run downloads OPF and the selected name models."
+            echo "- **Windows Basic** uses the same detectors without Markdown conversion. Both installers enable Spanish and Catalan by default."
           } >> notes.md
       - name: Create / update release
         uses: softprops/action-gh-release@v3
